@@ -5,7 +5,7 @@
 
 Rust rewrite of [Aperture Neo](https://github.com/DuJunxi1993/Aperture-Neo) focused on maximum decode + render throughput. All GPU paths (decode → upload → composite → animate) stay on the GPU; CPU only handles transform parameters and I/O.
 
-> v1.1.2 — independent project (code and repo), ships its own Inno Setup installer. No runtime dependencies to install (statically linked exe).
+> v1.1.3 — independent project (code and repo), ships its own Inno Setup installer. No runtime dependencies to install (statically linked exe).
 
 ## Goals
 
