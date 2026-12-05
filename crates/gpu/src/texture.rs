@@ -41,10 +41,19 @@ impl DecodedGpuImage {
     /// WIC produces straight BGRA; egui's `ColorImage` is RGBA, so we swap
     /// the R and B channels (every 4 bytes), then hand it to egui's texture
     /// manager. `name` is passed through to egui for debugging.
-    pub fn from_pixels(ctx: &egui::Context, pixels: &DecodedPixels) -> Result<Self> {
+    ///
+    /// Takes `pixels` by value: a full-tier frame is up to 64 MiB, and cloning
+    /// it here meant three live copies per upload (source, clone, ColorImage).
+    pub fn from_pixels(ctx: &egui::Context, pixels: DecodedPixels) -> Result<Self> {
         let width = pixels.width;
         let height = pixels.height;
-        let mut rgba = pixels.pixels.clone();
+        let source_width = pixels.source_width;
+        let source_height = pixels.source_height;
+        // Compute luminance from the BGRA buffer BEFORE the in-place swap —
+        // both orders give the same coarse signal, but this keeps the sample
+        // on the original data.
+        let average_luminance = Self::average_luminance(&pixels.pixels);
+        let mut rgba = pixels.pixels;
         for px in rgba.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
@@ -52,7 +61,6 @@ impl DecodedGpuImage {
             [width as usize, height as usize],
             &rgba,
         );
-        let average_luminance = Self::average_luminance(&pixels.pixels);
         let texture = ctx.load_texture(
             "aperture_main",
             color_image,
@@ -62,8 +70,8 @@ impl DecodedGpuImage {
             texture,
             width,
             height,
-            source_width: pixels.source_width,
-            source_height: pixels.source_height,
+            source_width,
+            source_height,
             average_luminance,
         })
     }
@@ -76,21 +84,17 @@ impl DecodedGpuImage {
         if pixels.is_empty() {
             return 0.5;
         }
-        // stride assumed 4 bytes/px (BGRA8). Count rows so we can skip
-        // every Nth row and column for the downsample.
-        let byte_len = pixels.len();
-        // Derive a rough row stride from the byte length is not possible
-        // without width here, so we just sample every 64th byte (≈ every
-        // 16th pixel) uniformly across the buffer.
+        // Sample every 16th pixel uniformly across the buffer (stride is
+        // assumed to be 4 bytes/px — BGRA8 — so that's every 64th byte).
         let step = 64usize.max(1);
         let mut sum = 0.0f64;
         let mut count = 0u32;
-        let mut i = 0usize;
-        while i < byte_len {
-            // Sample the G channel (index 1) for a decent luminance proxy.
-            sum += pixels[i + 1] as f64;
+        // Sample the G channel of every 16th pixel for a decent luminance
+        // proxy. `chunks_exact` keeps the `+1` in bounds even if a caller ever
+        // hands us a buffer whose length isn't a multiple of 4.
+        for px in pixels.chunks_exact(4).step_by(step / 4) {
+            sum += px[1] as f64;
             count += 1;
-            i += step;
         }
         if count == 0 {
             return 0.5;

@@ -5,7 +5,49 @@
 //! loaded on demand via `enumerate_subdirs`.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use parking_lot::Mutex;
+
+/// Order subfolders are listed in, under every expanded directory of the
+/// "This PC" tree. Favorites / Recent keep their own (user-curated) order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderSort {
+    /// A→Z by folder name. The historical default.
+    #[default]
+    Name,
+    /// Newest creation time first.
+    Created,
+    /// Newest modification time first.
+    Modified,
+}
+
+impl FolderSort {
+    /// Cycle order for the header button: Name → Created → Modified → Name.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Created,
+            Self::Created => Self::Modified,
+            Self::Modified => Self::Name,
+        }
+    }
+
+    /// Stable identifier used for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Created => "created",
+            Self::Modified => "modified",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "created" => Self::Created,
+            "modified" => Self::Modified,
+            _ => Self::Name,
+        }
+    }
+}
 
 /// One node in the tree. `children` is `None` until the first expand
 /// (we don't want to walk deep trees eagerly on a large disk).
@@ -88,6 +130,10 @@ pub struct TreeTreeState {
     /// `horizontal_scroll_offset` so the wheel branch (which only
     /// sees vertical delta) and the drag-handler can leave it alone.
     pub scroll_offset_x: f32,
+    /// Order subfolders are enumerated in. Applies to every real directory
+    /// under "This PC"; changing it invalidates the loaded children so the
+    /// next draw re-enumerates them in the new order.
+    pub sort: FolderSort,
 }
 
 impl FileTree {
@@ -103,6 +149,7 @@ impl FileTree {
             pending_expand_scroll: None,
             pending_expand_rect: None,
             pending_expand_subtree_h: 0.0,
+            sort: FolderSort::default(),
         };
         // All roots start expanded (empty path = the root's own key).
         for set in &mut state.expanded {
@@ -130,11 +177,63 @@ impl FileTree {
         Self { state: Mutex::new(state) }
     }
 
+    /// Current subfolder sort order.
+    pub fn sort(&self) -> FolderSort {
+        self.state.lock().sort
+    }
+
+    /// Change the sort order and invalidate every already-enumerated directory
+    /// so the next draw re-lists its children in the new order. The expansion
+    /// set is untouched, so the tree keeps its shape and simply reloads the
+    /// expanded branches.
+    ///
+    /// Callers that need the highlighted folder to stay on screen must follow
+    /// this with [`Self::reveal`] — re-ordering moves that row, and the sticky
+    /// scroll offset still points at where it used to be.
+    pub fn set_sort(&self, sort: FolderSort) {
+        let mut state = self.state.lock();
+        if state.sort == sort {
+            return;
+        }
+        state.sort = sort;
+        for root in &mut state.roots {
+            Self::invalidate_children(root);
+        }
+        // The pending expand-alignment was measured against the OLD subtree
+        // layout. Letting it fire after the reload would scroll to a stale
+        // rect and fight the reveal that keeps the current folder visible.
+        state.pending_expand_scroll = None;
+        state.pending_expand_rect = None;
+        state.pending_expand_subtree_h = 0.0;
+    }
+
+    /// Reset `children` to "not loaded" so `draw_tree_node` re-enumerates the
+    /// directory on the next frame. Only real directories (non-empty path)
+    /// with children are touched; Favorites / Recent leaf entries keep their
+    /// settings-driven contents.
+    fn invalidate_children(node: &mut TreeNode) {
+        if let Some(children) = node.children.as_mut() {
+            for child in children.iter_mut() {
+                Self::invalidate_children(child);
+            }
+        }
+        if node.path.as_os_str().is_empty() {
+            return;
+        }
+        if node.children.as_ref().map_or(false, |c| !c.is_empty()) {
+            node.children = Some(Vec::new());
+            node.loading = false;
+        }
+    }
+
     /// Rebuild the "Recent" root's children from the settings list.
     pub fn refresh_recent(&self, folders: &[PathBuf]) {
         let mut state = self.state.lock();
         if let Some(recent) = state.roots.get_mut(1) {
             recent.children = Some(Self::leaf_nodes(folders));
+            // The virtual roots start as `loading = true`; nothing else clears
+            // it for them, so a spinner keyed off it would spin forever.
+            recent.loading = false;
         }
     }
 
@@ -143,6 +242,7 @@ impl FileTree {
         let mut state = self.state.lock();
         if let Some(fav) = state.roots.get_mut(0) {
             fav.children = Some(Self::leaf_nodes(folders));
+            fav.loading = false;
         }
     }
 
@@ -186,7 +286,7 @@ impl FileTree {
 
     /// Lazy: enumerate subdirectories under `path` and replace the node's
     /// `children` with the result. Also loads roots on first access.
-    pub fn load_children(node: &mut TreeNode) {
+    pub fn load_children(node: &mut TreeNode, sort: FolderSort) {
         if !node.is_dir {
             return;
         }
@@ -197,7 +297,7 @@ impl FileTree {
             node.loading = false;
             return;
         }
-        let children = enumerate_subdirs(&node.path);
+        let children = enumerate_subdirs(&node.path, sort);
         node.children = Some(children);
     }
 
@@ -252,11 +352,14 @@ fn volume_label(root: &Path) -> Option<String> {
     None
 }
 
-fn enumerate_subdirs(dir: &Path) -> Vec<TreeNode> {
+fn enumerate_subdirs(dir: &Path, sort: FolderSort) -> Vec<TreeNode> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    // (node, created, modified) — timestamps are only read for the two
+    // time-based orders, so the default name sort costs no extra stat.
+    let need_times = sort != FolderSort::Name;
+    let mut out: Vec<(TreeNode, Option<SystemTime>, Option<SystemTime>)> = Vec::new();
     for ent in rd.flatten() {
         let path = ent.path();
         let Ok(ft) = ent.file_type() else { continue };
@@ -272,16 +375,39 @@ fn enumerate_subdirs(dir: &Path) -> Vec<TreeNode> {
         if name.starts_with('.') {
             continue;
         }
-        out.push(TreeNode {
-            path: path.clone(),
-            display_name: name,
-            is_dir: true,
-            children: Some(Vec::new()),
-            loading: false,
-            text_w: 0.0,
-            hover_started_at: None,
-        });
+        let (created, modified) = if need_times {
+            match ent.metadata() {
+                Ok(m) => (m.created().ok(), m.modified().ok()),
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        out.push((
+            TreeNode {
+                path: path.clone(),
+                display_name: name,
+                is_dir: true,
+                children: Some(Vec::new()),
+                loading: false,
+                text_w: 0.0,
+                hover_started_at: None,
+            },
+            created,
+            modified,
+        ));
     }
-    out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-    out
+    // Newest first for the time-based orders; folders whose timestamp can't
+    // be read sort last. Name is always the tie-breaker so the order is
+    // stable across re-enumerations.
+    match sort {
+        FolderSort::Name => out.sort_by(|a, b| a.0.display_name.cmp(&b.0.display_name)),
+        FolderSort::Created => out.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| a.0.display_name.cmp(&b.0.display_name))
+        }),
+        FolderSort::Modified => out.sort_by(|a, b| {
+            b.2.cmp(&a.2).then_with(|| a.0.display_name.cmp(&b.0.display_name))
+        }),
+    }
+    out.into_iter().map(|(n, _, _)| n).collect()
 }

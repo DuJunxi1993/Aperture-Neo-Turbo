@@ -41,7 +41,16 @@ impl RouterState {
 
     /// Take the accumulated input for this frame (leaves empty behind).
     pub fn take_pending(&mut self) -> RawInput {
-        std::mem::take(&mut self.pending)
+        let mut raw = std::mem::take(&mut self.pending);
+        // Carry the live modifier state into the batch. `pending.modifiers` is
+        // only written on a `ModifiersChanged` event, so without this a frame
+        // whose batch has no modifier event reports "no Ctrl" to egui even
+        // while Ctrl is held — breaking Ctrl+wheel / Ctrl+click inside egui
+        // widgets. The app's own shortcuts read `state.modifiers`, so they
+        // were never affected.
+        raw.modifiers = self.modifiers;
+        self.pending.modifiers = self.modifiers;
+        raw
     }
 
     fn logical_pos(&self) -> Pos2 {
@@ -76,19 +85,23 @@ pub fn forward_to_egui(state: &mut RouterState, event: &WindowEvent) {
                     pos,
                     button: btn,
                     pressed,
-                    modifiers: state.pending.modifiers,
+                    modifiers: state.modifiers,
                 });
             }
         }
         WindowEvent::MouseWheel { delta: scroll_delta, .. } => {
             let (x, y) = match scroll_delta {
                 MouseScrollDelta::LineDelta(x, y) => (*x * 24.0, *y * 24.0),
-                MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 100.0, p.y as f32 / 100.0),
+                // Pixel deltas are physical; egui wants logical points.
+                MouseScrollDelta::PixelDelta(p) => {
+                    let ppp = state.pixels_per_point.max(0.1);
+                    (p.x as f32 / 100.0 / ppp, p.y as f32 / 100.0 / ppp)
+                }
             };
             state.pending.events.push(Event::MouseWheel {
                 unit: MouseWheelUnit::Point,
                 delta: Vec2::new(x, y),
-                modifiers: state.pending.modifiers,
+                modifiers: state.modifiers,
             });
         }
         WindowEvent::KeyboardInput { event, .. } => {
@@ -120,9 +133,13 @@ pub fn forward_to_egui(state: &mut RouterState, event: &WindowEvent) {
 }
 
 pub fn forward_key_event(state: &mut RouterState, event: &KeyEvent) {
-    if let Some(text) = &event.text {
-        if !text.is_empty() {
-            state.pending.events.push(Event::Text(text.to_string()));
+    // Text is only emitted on press; a release that still carries text would
+    // insert the character a second time in an egui text field.
+    if matches!(event.state, ElementState::Pressed) {
+        if let Some(text) = &event.text {
+            if !text.is_empty() {
+                state.pending.events.push(Event::Text(text.to_string()));
+            }
         }
     }
     if let PhysicalKey::Code(code) = event.physical_key {
@@ -133,7 +150,7 @@ pub fn forward_key_event(state: &mut RouterState, event: &KeyEvent) {
                 physical_key: None,
                 pressed,
                 repeat: event.repeat,
-                modifiers: state.pending.modifiers,
+                modifiers: state.modifiers,
             });
         }
     }

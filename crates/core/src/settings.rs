@@ -33,6 +33,10 @@ pub struct SettingsData {
     /// the user a choice of a minimal single-image view on startup.
     #[serde(default)]
     pub show_tree_on_launch: Option<bool>,
+    /// Subfolder order in the tree: "name" | "created" | "modified".
+    /// Unknown / missing values fall back to "name".
+    #[serde(default)]
+    pub folder_sort: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +172,16 @@ impl SettingsStore {
         let _ = self.save();
     }
 
+    /// Subfolder sort order key as persisted ("name" | "created" | "modified").
+    pub fn folder_sort(&self) -> Option<String> {
+        self.data.lock().folder_sort.clone()
+    }
+
+    pub fn set_folder_sort(&self, sort: &str) {
+        self.data.lock().folder_sort = Some(sort.to_string());
+        let _ = self.save();
+    }
+
     /// Add a folder to favorites (dedup, cap 20).
     pub fn add_favorite_folder(&self, folder: PathBuf) {
         let mut d = self.data.lock();
@@ -211,12 +225,22 @@ impl SettingsStore {
 
     pub fn set_fullscreen(&self, fullscreen: bool) {
         self.data.lock().fullscreen = Some(fullscreen);
+        let _ = self.save();
     }
 
     pub fn save(&self) -> Result<()> {
         let data = self.data.lock().clone();
         let json = serde_json::to_string_pretty(&data)?;
-        std::fs::write(&self.path, json)?;
+        // Write-then-rename: `std::fs::write` truncates in place, so a crash
+        // or a kill mid-write left a half-written settings.json, and the next
+        // launch silently fell back to defaults — losing recents, favorites
+        // and the window geometry. A rename on the same volume is atomic.
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 }

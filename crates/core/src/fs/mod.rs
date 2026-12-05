@@ -61,10 +61,30 @@ pub fn enumerate_images(dir: &Path) -> Result<Vec<PathBuf>> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() && SupportedFormats::is_supported(&path) {
+        // `DirEntry::file_type` reuses the data the directory scan already
+        // fetched (no extra syscall on Windows), unlike `path.is_file()`.
+        let is_file = entry.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+        if is_file && SupportedFormats::is_supported(&path) {
             results.push(path);
         }
     }
     results.sort();
     Ok(results)
+}
+
+/// Cheap "does this folder hold at least one supported image?" probe.
+///
+/// Returns on the FIRST match: no collecting, no sorting, no per-file
+/// `metadata()`. This is what folder cycling runs against every sibling
+/// directory, so the difference between this and `enumerate_images(..).len()`
+/// is the difference between one syscall-ish scan and a full enumeration of
+/// every entry in every sibling.
+pub fn has_images(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|entry| {
+        entry.file_type().map(|ft| ft.is_file()).unwrap_or(false)
+            && SupportedFormats::is_supported(&entry.path())
+    })
 }

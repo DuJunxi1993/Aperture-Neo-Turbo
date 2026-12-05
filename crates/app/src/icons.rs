@@ -146,3 +146,83 @@ pub fn home(painter: &Painter, rect: Rect, color: Color32) {
         Stroke::new(u / 14.0, color),
     );
 }
+
+/// Draw a capital "A" — the tree header's "sort by name" glyph.
+pub fn sort_name(painter: &Painter, rect: Rect, color: Color32) {
+    let u = icon_side(rect);
+    let stroke = Stroke::new(u / 15.0, color);
+    // Two legs meeting at the apex, drawn as one open polyline.
+    let (top, bottom, half_w) = (-0.42_f32, 0.42_f32, 0.34_f32);
+    painter.add(Shape::line(
+        vec![
+            map(Vec2::new(-half_w, bottom), rect, u),
+            map(Vec2::new(0.0, top), rect, u),
+            map(Vec2::new(half_w, bottom), rect, u),
+        ],
+        stroke,
+    ));
+    // Crossbar, positioned on the legs by linear interpolation so it always
+    // meets them exactly.
+    let bar_y = 0.14_f32;
+    let bar_half = half_w * (bar_y - top) / (bottom - top);
+    painter.line_segment(
+        [
+            map(Vec2::new(-bar_half, bar_y), rect, u),
+            map(Vec2::new(bar_half, bar_y), rect, u),
+        ],
+        stroke,
+    );
+}
+
+/// Draw a clock face — the tree header's "sort by creation time" glyph.
+pub fn clock(painter: &Painter, rect: Rect, color: Color32) {
+    let u = icon_side(rect);
+    let stroke = Stroke::new(u / 15.0, color);
+    let c = rect.center();
+    let r = u * 0.42;
+    let mut pts = Vec::new();
+    arc_into(&mut pts, c, r, 0.0, std::f32::consts::TAU, 28);
+    // The final sample equals the first in f32; dropping it avoids the
+    // zero-length closing edge that spikes a miter join (same reason the gear
+    // pops its last point).
+    pts.pop();
+    painter.add(Shape::closed_line(pts, stroke));
+    // Minute hand straight up, hour hand to the right — the classic
+    // unambiguous "clock" read at this size.
+    painter.line_segment([c, c + Vec2::new(0.0, -r * 0.62)], stroke);
+    painter.line_segment([c, c + Vec2::new(r * 0.46, 0.0)], stroke);
+}
+
+/// Draw a pencil — the tree header's "sort by modified time" glyph. A
+/// diagonal body with the point at the lower-left.
+pub fn pencil(painter: &Painter, rect: Rect, color: Color32) {
+    let u = icon_side(rect);
+    let stroke = Stroke::new(u / 15.0, color);
+    // Unit direction from the point (lower-left) to the eraser (upper-right),
+    // plus its perpendicular for the body width.
+    let d = Vec2::new(1.0, -1.0).normalized();
+    let n = Vec2::new(1.0, 1.0).normalized();
+    let tip = Vec2::new(-0.38, 0.38);
+    let half_w = 0.13;
+    let body_start = tip + d * 0.22;
+    let body_end = tip + d * 0.90;
+    let m = |p: Vec2| map(p, rect, u);
+    painter.add(Shape::closed_line(
+        vec![
+            m(body_start - n * half_w),
+            m(body_end - n * half_w),
+            m(body_end + n * half_w),
+            m(body_start + n * half_w),
+        ],
+        stroke,
+    ));
+    // The two body edges converging on the point.
+    painter.add(Shape::line(
+        vec![
+            m(body_start - n * half_w),
+            m(tip),
+            m(body_start + n * half_w),
+        ],
+        stroke,
+    ));
+}

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use anyhow::Result;
 use crate::model::ImageItem;
 use crate::fs::enumerate_images;
@@ -17,7 +18,10 @@ pub enum NavigationDirection {
 
 pub struct NavigationService {
     current_folder: Option<PathBuf>,
-    items: Vec<ImageItem>,
+    /// Shared so the UI can hand the whole list to a draw pass with one Arc
+    /// clone instead of copying every `ImageItem` (which the thumbnail panel
+    /// used to do on every frame).
+    items: Arc<Vec<ImageItem>>,
     current_index: usize,
     history: VecDeque<(PathBuf, usize)>, // (folder, index)
     max_history: usize,
@@ -27,7 +31,7 @@ impl NavigationService {
     pub fn new() -> Self {
         Self {
             current_folder: None,
-            items: Vec::new(),
+            items: Arc::new(Vec::new()),
             current_index: 0,
             history: VecDeque::with_capacity(100),
             max_history: 100,
@@ -48,7 +52,7 @@ impl NavigationService {
             .filter_map(Result::ok)
             .collect::<Vec<_>>();
         self.current_folder = Some(folder);
-        self.items = items;
+        self.items = Arc::new(items);
         self.current_index = 0;
         Ok(())
     }
@@ -80,6 +84,8 @@ impl NavigationService {
 
     pub fn current_index(&self) -> usize { self.current_index }
     pub fn items(&self) -> &[ImageItem] { &self.items }
+    /// Cheap handle to the whole list — clone the Arc, not the items.
+    pub fn items_arc(&self) -> Arc<Vec<ImageItem>> { self.items.clone() }
     pub fn folder(&self) -> Option<&PathBuf> { self.current_folder.as_ref() }
     pub fn count(&self) -> usize { self.items.len() }
     pub fn is_empty(&self) -> bool { self.items.is_empty() }

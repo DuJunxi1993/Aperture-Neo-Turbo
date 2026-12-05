@@ -319,6 +319,9 @@ enum UiAction {
     SettingsThemeSystem,
     /// Settings dropdown: toggle showing the tree sidebar on launch.
     SettingsSidebarOnLaunch,
+    /// Tree header: cycle the subfolder sort order (name → created →
+    /// modified). The tree reloads its expanded branches in the new order.
+    CycleFolderSort,
     /// Phase 8: open the print dialog for the current image.
     Print,
 }
@@ -731,6 +734,8 @@ pub struct MainWindow {
     /// for `HOLD_NAV_THRESHOLD` — a quick tap stays a single animated
     /// navigation, and holding long enough enters fast direct-cut paging.
     nav_press_at: Option<std::time::Instant>,
+    /// When the last page jump fired, for rate-limiting Ctrl+Arrow paging.
+    nav_last_page_jump: Option<std::time::Instant>,
 }
 
 pub struct WgpuState {
@@ -817,6 +822,11 @@ impl MainWindow {
         let file_tree = crate::file_tree::FileTree::new();
         file_tree.refresh_recent(&settings.recent_folders());
         file_tree.refresh_favorites(&settings.favorite_folders());
+        // Restore the persisted subfolder order (no-op when it's the default,
+        // so a fresh tree isn't invalidated for nothing).
+        if let Some(s) = settings.folder_sort() {
+            file_tree.set_sort(crate::file_tree::FolderSort::from_str(&s));
+        }
 
         Self {
             window: None,
@@ -856,6 +866,7 @@ impl MainWindow {
             nav_intent: None,
             nav_last_step: None,
             nav_press_at: None,
+            nav_last_page_jump: None,
             initial_folder: folder,
             show_shortcut_help: false,
             show_settings_menu: false,
@@ -1581,6 +1592,11 @@ let window = event_loop.create_window(
     }
 
     fn navigate_to_folder(&mut self, path: PathBuf) {
+        // Switching albums ends the slide show: the auto-advance timer was
+        // started for the previous folder's image list, and continuing it
+        // would page through the NEW folder on its own 3 s cadence (and keep
+        // advancing while the user is still picking a folder in the tree).
+        self.stop_slide_show();
         // Keep the current image + thumbnails when the target folder has
         // no images — the viewer always reflects the displayed image's
         // own folder.
@@ -1595,13 +1611,18 @@ let window = event_loop.create_window(
             tracing::error!("navigate_to_folder({}) failed: {:#}", path.display(), e);
             return;
         }
-        if Self::folder_has_images(&path) {
-            self.settings.push_recent_folder(path.clone());
-        }
+        // Already gated above — re-probing here walked the folder a second
+        // time (and `push_recent_folder` only writes when the list changes).
+        self.settings.push_recent_folder(path.clone());
         self.settings.set_last_folder(path.clone());
         self.file_tree.refresh_recent(&self.settings.recent_folders());
         self.file_tree.refresh_favorites(&self.settings.favorite_folders());
         if let Some(coordinator) = &self.coordinator {
+            // Drop the previous folder's decoded textures and in-flight jobs —
+            // otherwise its 5 cached full-size textures (up to 320 MB) stay
+            // resident and a decode that lands after the switch can still be
+            // shown for a frame.
+            coordinator.clear_caches();
             coordinator.request_current(SlideDir::None);
         }
         if let Some(window) = &self.window { window.request_redraw(); }
@@ -1610,12 +1631,42 @@ let window = event_loop.create_window(
     /// Page navigation: jump by the number of thumbnails visible per page
     /// (real paging, not a fixed ±10).
     fn handle_navigation_jump(&mut self, delta: i32) {
-        let len = self.nav.lock().count();
+        let (len, cur) = {
+            let n = self.nav.lock();
+            (n.count(), n.current_index())
+        };
         if len == 0 { return; }
-        let cur = self.nav.lock().current_index() as i32;
-        let page = self.thumbs_per_page();
-        let target = (cur + delta * page as i32).clamp(0, (len as i32) - 1) as usize;
+        let page = self.thumbs_per_page() as i64;
+        // i64 so a large `page * delta` can't wrap before the clamp.
+        let target = (cur as i64 + delta as i64 * page).clamp(0, len as i64 - 1) as usize;
         self.handle_navigation(NavigationDirection::Index(target), SlideDir::None);
+    }
+
+    /// Page-jump entry point for the keyboard. OS auto-repeat fires ~30
+    /// KEYDOWNs/s and every jump lands outside the ±2 pre-decode window, so an
+    /// unthrottled hold keeps the decoder permanently saturated. A hold still
+    /// pages (at ~8 pages/s) but the rate is bounded.
+    fn handle_navigation_jump_throttled(&mut self, delta: i32) {
+        const MIN_PAGE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+        let now = std::time::Instant::now();
+        if let Some(last) = self.nav_last_page_jump {
+            if now.duration_since(last) < MIN_PAGE_INTERVAL {
+                return;
+            }
+        }
+        self.nav_last_page_jump = Some(now);
+        self.handle_navigation_jump(delta);
+    }
+
+    /// Stop the slide-show auto-advance. Called whenever the image list the
+    /// timer was paging through is replaced (folder switch, drop, launch
+    /// target) so the show never keeps advancing on its own.
+    fn stop_slide_show(&mut self) {
+        if self.slide_show_running {
+            self.slide_show_running = false;
+            self.slide_show_last = None;
+            if let Some(window) = &self.window { window.request_redraw(); }
+        }
     }
 
     /// How many thumbnail cards fit in the visible thumbs panel
@@ -1626,7 +1677,7 @@ let window = event_loop.create_window(
         ((vh / card_h).floor() as usize).clamp(1, 100)
     }
 
-    /// Ctrl+Arrow: cycle among folders in the tree root the user last
+    /// PageUp / PageDown: cycle among folders in the tree root the user last
     /// clicked (ACTIVE_ROOT): Favorites → favorites list, Recent → recent
     /// list, This PC → sibling folders (same parent) that contain images.
     fn handle_cycle_folder(&mut self, dir: i32) {
@@ -1637,16 +1688,20 @@ let window = event_loop.create_window(
         // (the current album). `cur.parent().parent()` is the root that
         // contains all the sibling albums the user wants to jump between.
         let current_album = cur.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cur.clone());
-        let folder = current_album
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| current_album.clone());
 
         let active_root = ACTIVE_ROOT.load(std::sync::atomic::Ordering::Relaxed);
         let (list, kind) = match active_root {
             0 => (self.settings.favorite_folders(), "favorites"),
             1 => (self.settings.recent_folders(), "recent"),
             _ => {
+                // An album sitting directly in a drive root has no parent to
+                // scan siblings from. Falling back to the album itself would
+                // enumerate the whole drive root (tens of thousands of
+                // entries) for nothing.
+                let Some(folder) = current_album.parent().map(|p| p.to_path_buf()) else {
+                    tracing::debug!("cycle_folder: album has no parent — skipping");
+                    return;
+                };
                 let siblings = std::fs::read_dir(&folder)
                     .map(|rd| {
                         let mut v: Vec<PathBuf> = rd
@@ -1662,12 +1717,18 @@ let window = event_loop.create_window(
             }
         };
         if list.len() < 2 { return; }
-        // Locate the CURRENT album (not its parent) inside the sibling
-        // list. If for any reason it isn't there (filter mismatch), fall
-        // back to 0 — better to cycle somewhere than to no-op.
-        let idx = list.iter().position(|f| f == &current_album).unwrap_or(0);
+        // Locate the CURRENT album inside the list. When it isn't there
+        // (favorites/recent that no longer contain it, or a filter mismatch)
+        // enter the list from the END going backwards and from the START going
+        // forwards — falling back to index 0 made both directions land on the
+        // same entry, so the user could never cycle out of it.
         let len = list.len() as i32;
-        let next = list[((idx as i32 + dir).rem_euclid(len)) as usize].clone();
+        let next_idx = match list.iter().position(|f| f == &current_album) {
+            Some(i) => (i as i32 + dir).rem_euclid(len),
+            None if dir < 0 => len - 1,
+            None => 0,
+        };
+        let next = list[next_idx as usize].clone();
         tracing::debug!("cycle_folder({kind}): {} -> {}", current_album.display(), next.display());
         self.navigate_to_folder(next);
     }
@@ -1707,7 +1768,13 @@ let window = event_loop.create_window(
         }
         let mut state = self.capture_frame_state();
         let central_rect_phys = self.build_egui_ui(&mut state);
-        self.submit_wgpu_frame(central_rect_phys, &state)?;
+        // A submit failure (surface lost / outdated after a minimise or
+        // monitor switch) must not discard the frame's UI actions — a click
+        // that landed on a button or tree row would silently do nothing.
+        if let Err(e) = self.submit_wgpu_frame(central_rect_phys, &state) {
+            tracing::error!("submit_wgpu_frame failed: {:#}", e);
+            self._pending_egui_output = None;
+        }
         self.drain_frame_actions(state.actions);
         Ok(())
     }
@@ -2147,8 +2214,13 @@ let window = event_loop.create_window(
         }
         if thumb_anim > 0.5 {
             let tc = self.texture_cache.clone();
-            let nav_items = self.nav.lock().items().to_vec();
-            let cur_idx = self.nav.lock().current_index();
+            // Arc clone, not a deep copy of every ImageItem: this runs on
+            // every frame, and a 10k-image folder used to cost 10k PathBuf
+            // allocations per frame here.
+            let (nav_items, cur_idx) = {
+                let n = self.nav.lock();
+                (n.items_arc(), n.current_index())
+            };
             let force_scroll = cur_idx != self.last_thumb_idx;
             let resp = egui::SidePanel::right("thumbs")
                 .resizable(false)
@@ -2262,9 +2334,9 @@ let window = event_loop.create_window(
                             };
                         }
                         shortcut!("← → ↑ ↓", "Previous / Next image");
-                        shortcut!("PgUp / PgDn", "Page through thumbnails");
+                        shortcut!("Ctrl + ←→↑↓", "Page through thumbnails");
                         shortcut!("Home / End", "First / Last image");
-                        shortcut!("Ctrl + ←→↑↓", "Cycle related folders");
+                        shortcut!("PgUp / PgDn", "Cycle related folders");
                         shortcut!("Wheel", "Zoom (50%–500%)");
                         shortcut!("Drag", "Pan image");
                         shortcut!("F / Ctrl + 0", "Fit image to window");
@@ -3568,6 +3640,41 @@ let window = event_loop.create_window(
                         s.scroll_to_top = true;
                         s.scroll_offset_x = 0.0;
                     }
+                    // Subfolder sort order: cycles name → created → modified
+                    // and re-enumerates the expanded branches in the new order.
+                    // Added AFTER the back-to-top button so it lands to its
+                    // LEFT (right_to_left layout places later items further
+                    // left), with the same 30×30 hit area and hover fill so the
+                    // two read as one aligned pair.
+                    let sort = tree.sort();
+                    let (sort_rect, sort_resp) = ui.allocate_exact_size(
+                        egui::vec2(30.0, 30.0),
+                        egui::Sense::click(),
+                    );
+                    if sort_resp.hovered() {
+                        ui.painter().rect_filled(sort_rect, 4.0, pal.hover_fill);
+                    }
+                    let (glyph, tip) = match sort {
+                        crate::file_tree::FolderSort::Name => (
+                            crate::icons::sort_name as fn(&egui::Painter, egui::Rect, egui::Color32) -> (),
+                            "Sort folders by name",
+                        ),
+                        crate::file_tree::FolderSort::Created => (
+                            crate::icons::clock as fn(&egui::Painter, egui::Rect, egui::Color32) -> (),
+                            "Sort folders by creation time",
+                        ),
+                        crate::file_tree::FolderSort::Modified => (
+                            crate::icons::pencil as fn(&egui::Painter, egui::Rect, egui::Color32) -> (),
+                            "Sort folders by modified time",
+                        ),
+                    };
+                    glyph(ui.painter(), sort_rect, pal.text_secondary);
+                    let sort_resp = sort_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tip);
+                    if sort_resp.clicked() {
+                        actions.push(UiAction::CycleFolderSort);
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -3940,7 +4047,7 @@ let window = event_loop.create_window(
         let is_leaf_entry = (root_idx == 0 || root_idx == 1) && depth == 1 && !is_virtual_root;
         if depth > 0 && expanded[root_idx].contains(&node.path) && unloaded && !node.loading && !is_virtual_root && !is_leaf_entry
         {
-            crate::file_tree::FileTree::load_children(node);
+            crate::file_tree::FileTree::load_children(node, tree.sort());
             node.loading = true;
         }
         // Roots (depth 0, empty path) now use the expanded set too, so
@@ -4897,6 +5004,31 @@ let window = event_loop.create_window(
                 self.show_tree = show;
                 if let Some(w) = &self.window { w.request_redraw(); }
             }
+            UiAction::CycleFolderSort => {
+                let next = self.file_tree.sort().next();
+                tracing::info!("tree: folder sort -> {}", next.as_str());
+                self.file_tree.set_sort(next);
+                self.settings.set_folder_sort(next.as_str());
+                // Re-ordering moves the highlighted row, and the sticky scroll
+                // offset still points at where it used to be — so without this
+                // the current folder can end up outside the viewport. `reveal`
+                // re-expands its ancestors (a collapsed parent would hide it
+                // entirely) and flags the node, so the next draw scrolls it to
+                // the centre. It survives across frames until the node is
+                // actually found, which matters because the invalidated
+                // branches reload during that same draw.
+                //
+                // Only "This PC" is re-ordered — Favorites / Recent keep their
+                // settings order — and `is_reveal_target` is root-2-only, so
+                // revealing from another root would just leave a target that
+                // never resolves.
+                if ACTIVE_ROOT.load(std::sync::atomic::Ordering::Relaxed) == 2 {
+                    if let Some(folder) = self.nav.lock().folder().cloned() {
+                        self.file_tree.reveal(&folder);
+                    }
+                }
+                if let Some(w) = &self.window { w.request_redraw(); }
+            }
         }
     }
 
@@ -4909,6 +5041,7 @@ let window = event_loop.create_window(
             .pick_folder()
         else { return; };
 
+        self.stop_slide_show();
         if let Err(e) = self.nav.lock().navigate_folder(path.clone()) {
             tracing::error!("navigate_folder failed: {:#}", e);
             return;
@@ -5069,10 +5202,12 @@ let window = event_loop.create_window(
     }
 
     /// True when the folder directly contains at least one supported image.
+    /// Uses the first-match probe, not a full enumeration — folder cycling
+    /// calls this once per sibling directory, and enumerating each one (plus
+    /// a `metadata()` per file) is what made album switching crawl on a big
+    /// parent like `C:\`.
     fn folder_has_images(p: &Path) -> bool {
-        aperture_core::fs::enumerate_images(p)
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
+        aperture_core::fs::has_images(p)
     }
 
     /// The logical width currently used to hit-test the edge drawer. This is
@@ -5228,6 +5363,7 @@ let window = event_loop.create_window(
         // Show the side panels so the user sees the tree + thumbs context.
         self.show_tree = true;
         self.show_thumbs = true;
+        self.stop_slide_show();
         if let Err(e) = self.nav.lock().navigate_folder(parent.clone()) {
             tracing::error!("drop: navigate_folder({}) failed: {:#}", parent.display(), e);
             return;
@@ -5388,6 +5524,10 @@ impl ApplicationHandler for MainWindow {
                                 return;
                             }
                         }
+                        // The KEYDOWN of a navigation key is consumed below, so
+                        // its KEYUP must be swallowed too — forwarding an
+                        // unpaired release to egui leaves a phantom held key.
+                        return;
                     }
                 }
             }
@@ -5397,13 +5537,29 @@ impl ApplicationHandler for MainWindow {
                     // Persistent modifier state — survives frame drains
                     // (the batch copy is cleared by take_pending).
                     let ctrl_pressed = self.router.modifiers.ctrl;
+                    // OS auto-repeat fires ~30 KEYDOWNs/s. Anything that is a
+                    // one-shot command (toggle, rotate, jump-to-end, folder
+                    // cycle) must ignore repeats, or holding the key for half
+                    // a second fires it 15 times — Ctrl+R spinning the image,
+                    // Ctrl+D flipping the favorite to a random state, Ctrl+W
+                    // re-setting the wallpaper 15 times.
+                    let fresh = !key_event.repeat;
                     tracing::debug!("key {:?} repeat={} ctrl={}", code, key_event.repeat, ctrl_pressed);
                     let mut consumed = true;
                     match code {
-                        KeyCode::ArrowLeft if ctrl_pressed => self.handle_cycle_folder(-1),
-                        KeyCode::ArrowRight if ctrl_pressed => self.handle_cycle_folder(1),
-                        KeyCode::ArrowUp if ctrl_pressed => self.handle_cycle_folder(-1),
-                        KeyCode::ArrowDown if ctrl_pressed => self.handle_cycle_folder(1),
+                        // Ctrl + arrows page through the thumbnail strip;
+                        // PageUp / PageDown cycle albums (the two groups were
+                        // swapped: Ctrl+Arrow used to cycle folders, PgUp/PgDn
+                        // used to page).
+                        //
+                        // Paging is rate-limited rather than repeat-gated: a
+                        // hold should keep paging, but each jump lands outside
+                        // the ±2 pre-decode window, so 30 jumps/s would keep
+                        // the decoder permanently saturated.
+                        KeyCode::ArrowLeft if ctrl_pressed => self.handle_navigation_jump_throttled(-1),
+                        KeyCode::ArrowRight if ctrl_pressed => self.handle_navigation_jump_throttled(1),
+                        KeyCode::ArrowUp if ctrl_pressed => self.handle_navigation_jump_throttled(-1),
+                        KeyCode::ArrowDown if ctrl_pressed => self.handle_navigation_jump_throttled(1),
                         KeyCode::ArrowLeft => {
                             self.on_arrow_keydown(NavigationDirection::Previous, SlideDir::Previous);
                         }
@@ -5416,26 +5572,58 @@ impl ApplicationHandler for MainWindow {
                         KeyCode::ArrowDown => {
                             self.on_arrow_keydown(NavigationDirection::Next, SlideDir::Next);
                         }
-                        KeyCode::PageUp => self.handle_navigation_jump(-1),
-                        KeyCode::PageDown => self.handle_navigation_jump(1),
-                        KeyCode::Home => {
+                        // Folder cycling is a full directory scan plus a
+                        // settings write — one per physical press only.
+                        KeyCode::PageUp if fresh => self.handle_cycle_folder(-1),
+                        KeyCode::PageDown if fresh => self.handle_cycle_folder(1),
+                        KeyCode::PageUp | KeyCode::PageDown => {}
+                        KeyCode::Home if fresh => {
                             self.handle_navigation(NavigationDirection::First, SlideDir::None);
                         }
-                        KeyCode::End => {
+                        KeyCode::End if fresh => {
                             self.handle_navigation(NavigationDirection::Last, SlideDir::None);
                         }
-                        KeyCode::KeyF if ctrl_pressed => {
+                        KeyCode::Home | KeyCode::End => {}
+                        // ---- Ctrl shortcuts. These arms must precede the
+                        // plain-key arms below, and they only fire on a FRESH
+                        // press: OS auto-repeat would otherwise run a toggle /
+                        // rotate / wallpaper call ~30 times a second.
+                        KeyCode::KeyF if ctrl_pressed && fresh => {
                             // Ctrl+F → fullscreen (must precede plain F/fit).
                             self.action_toggle_fullscreen();
                         }
-                        KeyCode::KeyF => {
+                        KeyCode::Digit0 if ctrl_pressed && fresh => {
+                            // Ctrl+0 → fit to window.
                             if let Some(v) = &self.viewer {
                                 v.lock().fit_to_screen();
                             }
                             if let Some(window) = &self.window { window.request_redraw(); }
                         }
-                        KeyCode::Digit0 if ctrl_pressed => {
-                            // Ctrl+0 → fit to window.
+                        KeyCode::KeyW if ctrl_pressed && fresh => {
+                            // Ctrl+W → Set wallpaper
+                            self.actions.push(UiAction::SetWallpaper);
+                        }
+                        KeyCode::KeyE if ctrl_pressed && fresh => {
+                            // Ctrl+E → Open in Explorer
+                            self.actions.push(UiAction::OpenInExplorer);
+                        }
+                        KeyCode::KeyD if ctrl_pressed && fresh => {
+                            // Ctrl+D → Toggle favorite
+                            self.actions.push(UiAction::ToggleFavorite);
+                        }
+                        KeyCode::Slash if ctrl_pressed && fresh => {
+                            // Ctrl+/ → Toggle shortcut help
+                            self.actions.push(UiAction::ToggleShortcutHelp);
+                        }
+                        KeyCode::KeyR if ctrl_pressed && fresh => {
+                            // Ctrl+R → rotate clockwise
+                            self.actions.push(UiAction::RotateImage(1));
+                        }
+                        // Repeat of a one-shot Ctrl shortcut: swallow it so it
+                        // neither re-fires nor falls through to egui.
+                        KeyCode::KeyF | KeyCode::Digit0 | KeyCode::KeyW | KeyCode::KeyE
+                        | KeyCode::KeyD | KeyCode::Slash | KeyCode::KeyR if ctrl_pressed => {}
+                        KeyCode::KeyF => {
                             if let Some(v) = &self.viewer {
                                 v.lock().fit_to_screen();
                             }
@@ -5465,32 +5653,24 @@ impl ApplicationHandler for MainWindow {
                             if let Some(window) = &self.window { window.request_redraw(); }
                         }
                         KeyCode::Escape => {
+                            // Dismiss the topmost overlay first — Esc with a
+                            // context menu / popover open used to quit the app.
                             if self.is_fullscreen {
                                 self.action_toggle_fullscreen();
+                            } else if self.ctx_menu.is_some()
+                                || self.show_shortcut_help
+                                || self.show_settings_menu
+                            {
+                                self.ctx_menu = None;
+                                self.ctx_menu_rect = None;
+                                self.ctx_menu_open_at = None;
+                                self.show_shortcut_help = false;
+                                self.show_settings_menu = false;
+                                if let Some(window) = &self.window { window.request_redraw(); }
                             } else {
                                 self.save_window_geometry();
                                 event_loop.exit();
                             }
-                        }
-                        KeyCode::KeyW if ctrl_pressed => {
-                            // Ctrl+W → Set wallpaper
-                            self.actions.push(UiAction::SetWallpaper);
-                        }
-                        KeyCode::KeyE if ctrl_pressed => {
-                            // Ctrl+E → Open in Explorer
-                            self.actions.push(UiAction::OpenInExplorer);
-                        }
-                        KeyCode::KeyD if ctrl_pressed => {
-                            // Ctrl+D → Toggle favorite
-                            self.actions.push(UiAction::ToggleFavorite);
-                        }
-                        KeyCode::Slash if ctrl_pressed => {
-                            // Ctrl+/ → Toggle shortcut help
-                            self.actions.push(UiAction::ToggleShortcutHelp);
-                        }
-                        KeyCode::KeyR if ctrl_pressed => {
-                            // Ctrl+R → rotate clockwise
-                            self.actions.push(UiAction::RotateImage(1));
                         }
                         _ => consumed = false,
                     }
@@ -5999,6 +6179,23 @@ impl ApplicationHandler for MainWindow {
                 // (the user explicitly chose to background the app).
                 self.slide_show_running = false;
                 self.slide_show_last = None;
+                // KEYUP is never delivered for a key released while another
+                // window has focus, so every "held" state must be dropped
+                // here. Without this, Alt+Tab away while holding an arrow
+                // leaves `nav_intent` set and the gallery keeps auto-paging
+                // until the user comes back and presses the same key again;
+                // a stuck `pan_active` / `drag_panel` likewise keeps dragging
+                // on the next cursor move. Modifiers are reset for the same
+                // reason — a stale Ctrl would turn the next plain key into a
+                // shortcut.
+                self.nav_intent = None;
+                self.nav_last_step = None;
+                self.nav_press_at = None;
+                self.pan_active = false;
+                self.drag_panel = None;
+                self.last_double_click = None;
+                self.router.modifiers = egui::Modifiers::default();
+                self.router.pending.modifiers = egui::Modifiers::default();
                 if let Some(window) = &self.window { window.request_redraw(); }
             }
 

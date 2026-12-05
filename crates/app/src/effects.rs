@@ -37,9 +37,9 @@ pub fn paint_edge_shine(painter: &Painter, rect: Rect, accent: Color32, alpha: u
         &mut mesh,
         [
             Pos2::new(rect.left(), rect.bottom() - 2.0),
+            Pos2::new(rect.right(), rect.bottom() - 2.0),
             rect.right_bottom(),
-            rect.right_bottom(),
-            Pos2::new(rect.left(), rect.bottom() - 2.0),
+            rect.left_bottom(),
         ],
         [inner, inner, outer, outer],
     );

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use parking_lot::Mutex;
 
 use aperture_core::ThumbCache;
@@ -37,12 +38,16 @@ struct TextureCacheState {
     thumbs_pending: HashMap<PathBuf, ()>,
 }
 
-/// One completed thumbnail decode.
+/// One completed thumbnail decode. `failed` marks a decode that produced
+/// nothing (unreadable / unsupported file): the result still travels back so
+/// the main thread can clear `thumbs_pending` — otherwise that path stays
+/// "in flight" forever and the card never retries.
 pub struct ThumbResult {
     pub path: PathBuf,
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    pub failed: bool,
 }
 
 /// Owns the egui texture registry and the on-disk thumbnail DB.
@@ -60,6 +65,13 @@ pub struct TextureCache {
     /// cores without the main thread stalling on a texture upload or the
     /// system thrashing.
     slot: Arc<Semaphore>,
+    /// Live count of thumb-decode THREADS. `slot` only limits how many of them
+    /// decode at once; every request still spawned its own OS thread, so a
+    /// fast page/scroll through a large folder could pile up hundreds of
+    /// threads parked on the semaphore (each with a 2 MB stack). Requests
+    /// beyond the cap are skipped and retried on a later frame — the thumbs
+    /// panel re-requests its visible range every frame.
+    inflight: Arc<AtomicUsize>,
 }
 
 /// A tiny counting semaphore (used for decode-slot concurrency). `parking_lot`
@@ -96,6 +108,31 @@ impl Semaphore {
 /// source down to 200px) and thrash the machine.
 const THUMB_DECODE_PERMITS: usize = 4;
 
+/// Maximum thumb-decode threads alive at once (queued or decoding). Bounds the
+/// thread count independently of `THUMB_DECODE_PERMITS`, which only bounds how
+/// many of those threads are inside WIC at the same moment.
+const THUMB_MAX_INFLIGHT: usize = 16;
+
+/// Maximum thumbnail textures kept on the GPU. Each is ~160 KB, so 1024 is
+/// ~160 MB — enough for a large folder's visible working set without letting
+/// the map grow for the whole session.
+const THUMB_CACHE_CAP: usize = 1024;
+
+/// Maximum thumbnail textures uploaded per frame. A backlog (e.g. after a
+/// fast page jump) would otherwise be flushed in a single frame, and each
+/// upload is a GPU texture creation — hundreds in one frame is a multi-second
+/// stall. The rest stay in their channels and are picked up next frame.
+const THUMB_MAX_UPLOADS_PER_FRAME: usize = 8;
+
+/// Releases one in-flight thread slot however the decode thread ends.
+struct InflightGuard(Arc<AtomicUsize>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl TextureCache {
     pub fn new(thumb_db: Arc<ThumbCache>) -> Self {
         Self {
@@ -103,6 +140,7 @@ impl TextureCache {
             thumb_db,
             inbox: Mutex::new(Vec::new()),
             slot: Arc::new(Semaphore::new(THUMB_DECODE_PERMITS)),
+            inflight: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -121,45 +159,71 @@ impl TextureCache {
         if self.thumb_in_flight(&path) || self.get_thumb(&path).is_some() {
             return;
         }
+        // Thread budget: skip rather than spawn. The caller re-requests its
+        // visible range every frame, so a skipped thumb is picked up as soon
+        // as a slot frees.
+        if self.inflight.load(Ordering::Relaxed) >= THUMB_MAX_INFLIGHT {
+            return;
+        }
         self.mark_thumb_pending(&path);
         let (tx, rx) = std::sync::mpsc::channel::<ThumbResult>();
         self.inbox.lock().push(rx);
         let slot = self.slot.clone();
+        let inflight = self.inflight.clone();
+        inflight.fetch_add(1, Ordering::Relaxed);
         let path_for_thread = path.clone();
         std::thread::spawn(move || {
+            let _guard = InflightGuard(inflight);
             slot.acquire();
             let result = decode_thumb_blocking(200, &path_for_thread);
             slot.release();
-            if let Some(r) = result {
-                let _ = tx.send(r);
-            }
+            // Always send — a failure must reach the main thread so it can
+            // clear `thumbs_pending` for this path.
+            let _ = tx.send(result.unwrap_or_else(|| ThumbResult {
+                path: path_for_thread.clone(),
+                rgba: Vec::new(),
+                width: 0,
+                height: 0,
+                failed: true,
+            }));
         });
     }
 
     /// Drain completed thumbnail decodes and upload them to egui.
     /// Returns the number of new textures added.
     pub fn flush_inbox(&self, ctx: &egui::Context) -> usize {
-        let mut added = 0;
-        let mut inbox = self.inbox.lock();
-        let mut i = 0;
-        while i < inbox.len() {
-            match inbox[i].try_recv() {
-                Ok(r) => {
-                    self.put_thumb_rgba(
-                        ctx,
-                        r.path.clone(),
-                        r.rgba,
-                        r.width,
-                        r.height,
-                    );
-                    inbox.swap_remove(i);
-                    added += 1;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => i += 1,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    inbox.swap_remove(i);
+        // Collect first, upload outside the inbox lock: uploading is GPU work
+        // and holding the lock across it would block every decode thread's
+        // completion path. The per-frame budget keeps a large backlog from
+        // becoming one enormous frame.
+        let mut done: Vec<ThumbResult> = Vec::new();
+        {
+            let mut inbox = self.inbox.lock();
+            let mut i = 0;
+            while i < inbox.len() && done.len() < THUMB_MAX_UPLOADS_PER_FRAME {
+                match inbox[i].try_recv() {
+                    Ok(r) => {
+                        inbox.swap_remove(i);
+                        done.push(r);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => i += 1,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        inbox.swap_remove(i);
+                    }
                 }
             }
+        }
+        let mut added = 0;
+        for r in done {
+            if r.failed {
+                // Clear the in-flight mark so a later frame can retry (the
+                // request budget keeps a broken file from spawning a thread
+                // per frame).
+                self.state.lock().thumbs_pending.remove(&r.path);
+                continue;
+            }
+            self.put_thumb_rgba(ctx, r.path, r.rgba, r.width, r.height);
+            added += 1;
         }
         added
     }
@@ -226,6 +290,18 @@ impl TextureCache {
         w: u32,
         h: u32,
     ) {
+        // `ColorImage::from_rgba_unmultiplied` asserts `w*h*4 == rgba.len()`,
+        // and the release profile is `panic = "abort"` — a single mismatched
+        // buffer (odd stride, truncated file) would take down the process
+        // instead of losing one thumbnail.
+        if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+            tracing::warn!(
+                "thumb buffer mismatch for {}: {}x{} with {} bytes",
+                path.display(), w, h, rgba.len()
+            );
+            self.state.lock().thumbs_pending.remove(&path);
+            return;
+        }
         let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
         let texture = ctx.load_texture(
             format!("thumb:{}", path.display()),
@@ -235,6 +311,16 @@ impl TextureCache {
         let mut s = self.state.lock();
         s.thumbs_pending.remove(&path);
         s.thumbs.insert(path.clone(), ThumbEntry { texture, path });
+        // Bound GPU memory: a 200×200 RGBA thumb is ~160 KB, so an unbounded
+        // map is 1.6 GB after a 10k-image folder. Evict the oldest insertions
+        // first; dropping a `TextureHandle` frees the texture.
+        while s.thumbs.len() > THUMB_CACHE_CAP {
+            if let Some(oldest) = s.thumbs.keys().next().cloned() {
+                s.thumbs.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 
     /// Read the cached JPEG for a path (mtime-aware) and return raw bytes.
@@ -301,6 +387,13 @@ fn decode_thumb_blocking(size: u32, path: &Path) -> Option<ThumbResult> {
     let bgra = decoded.pixels;
     let w = decoded.width;
     let h = decoded.height;
+    // Reject a buffer that doesn't match its declared dimensions before it
+    // reaches `ColorImage::from_rgba_unmultiplied`, whose assert aborts the
+    // process under `panic = "abort"`.
+    if w == 0 || h == 0 || bgra.len() != (w as usize) * (h as usize) * 4 {
+        tracing::warn!("thumb decode size mismatch for {}", path.display());
+        return None;
+    }
     // BGRA → RGBA: swap R and B channels (every 4 bytes).
     let mut rgba = bgra;
     for px in rgba.chunks_exact_mut(4) {
@@ -311,5 +404,6 @@ fn decode_thumb_blocking(size: u32, path: &Path) -> Option<ThumbResult> {
         rgba,
         width: w,
         height: h,
+        failed: false,
     })
 }

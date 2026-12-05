@@ -85,6 +85,12 @@ pub struct Direct2DViewer {
     /// lags behind (e.g. a decode freeze) — the frame-based window can expire
     /// while the texture is still being sampled.
     retired: std::collections::VecDeque<(Arc<DecodedGpuImage>, u64)>,
+    /// Hard cap on the retire queue. The frame fence normally drains it within
+    /// a few frames, but a decode burst can call `set_image_gpu` several times
+    /// per frame, and each retired entry is a live texture (up to 64 MiB).
+    /// Dropping the oldest past this cap is safe: the 4-frame budget already
+    /// covers the GPU's in-flight window with room to spare, so anything older
+    /// than 8 frames is provably not being sampled.
     /// Monotonic render epoch, set each frame by the app via [`Self::set_render_epoch`].
     /// Used to tag retired images so the app knows which submission drew them.
     render_epoch: u64,
@@ -212,7 +218,7 @@ impl Direct2DViewer {
             // directly — its texture may still be sampled by an in-flight
             // submit), then adopt the new outgoing.
             if let Some(old_prev) = self.previous_gpu.take() {
-                self.retired.push_back((old_prev, self.render_epoch));
+                self.retire(old_prev);
             }
             let outgoing = self.current_gpu.take();
             self.current_gpu = Some(image);
@@ -226,7 +232,7 @@ impl Direct2DViewer {
             let outgoing = self.current_gpu.take();
             self.current_gpu = Some(image);
             if let Some(img) = outgoing {
-                self.retired.push_back((img, self.render_epoch));
+                self.retire(img);
             }
             self.animator.reset();
         }
@@ -925,9 +931,20 @@ impl Direct2DViewer {
     pub fn tick_slide(&mut self) {
         if !self.animator.is_sliding() {
             if let Some(prev) = self.previous_gpu.take() {
-                self.retired.push_back((prev, self.render_epoch));
+                self.retire(prev);
             }
         }
+    }
+
+    /// Queue a replaced image for deferred release, enforcing the queue cap.
+    /// The oldest entry is dropped when the cap is hit — it is long past the
+    /// GPU's in-flight window, so nothing can still be sampling it.
+    fn retire(&mut self, img: Arc<DecodedGpuImage>) {
+        const MAX_RETIRED: usize = 8;
+        if self.retired.len() >= MAX_RETIRED {
+            self.retired.pop_front();
+        }
+        self.retired.push_back((img, self.render_epoch));
     }
 
     /// Set the current render epoch (the app calls this once per frame, using

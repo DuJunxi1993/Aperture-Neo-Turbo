@@ -40,18 +40,28 @@ pub struct ThumbCache {
 
 impl ThumbCache {
     pub fn new(config: ThumbCacheConfig) -> Result<Self> {
-        std::fs::create_dir_all(config.db_path.parent().unwrap())?;
+        if let Some(parent) = config.db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&config.db_path, flags)?;
-        conn.execute_batch(
+        // Without a busy timeout the very next statement fails with
+        // SQLITE_BUSY when a second instance of the app (or an Explorer
+        // preview) already holds the DB — and that used to abort startup.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // WAL and the other pragmas are optimizations, not requirements:
+        // a failure here must not stop the app from starting.
+        if let Err(e) = conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA cache_size = -4096;
              PRAGMA temp_store = MEMORY;",
-        )?;
+        ) {
+            tracing::warn!("thumbnail DB pragmas failed (continuing): {e}");
+        }
         conn.execute(
             "CREATE TABLE IF NOT EXISTS thumbnails (
                 path TEXT PRIMARY KEY,
@@ -67,17 +77,19 @@ impl ThumbCache {
             "CREATE INDEX IF NOT EXISTS idx_created_at ON thumbnails(created_at);",
             [],
         )?;
-        let mem_cache = Arc::new(RwLock::new(lru::LruCache::new(
-            std::num::NonZeroUsize::new(config.max_entries.min(500)).unwrap(),
-        )));
+        let cap = std::num::NonZeroUsize::new(config.max_entries.min(500))
+            .unwrap_or_else(|| std::num::NonZeroUsize::new(500).unwrap());
+        let mem_cache = Arc::new(RwLock::new(lru::LruCache::new(cap)));
         Ok(Self { conn: Arc::new(RwLock::new(conn)), mem_cache, config })
     }
 
     pub fn get(&self, path: &Path, mtime: u64) -> Option<Vec<u8>> {
         let key = path.to_string_lossy().to_string();
         let from_mem = {
-            let cache = self.mem_cache.read();
-            cache.peek(&key).cloned()
+            let mut cache = self.mem_cache.write();
+            // `get`, not `peek`: `peek` doesn't refresh the LRU position, so
+            // the "LRU" degraded to FIFO and a hot entry could be evicted.
+            cache.get(&key).cloned()
         };
         if let Some(data) = from_mem {
             return Some(data);
@@ -93,16 +105,19 @@ impl ThumbCache {
 
     pub fn put(&self, path: &Path, mtime: u64, data: &[u8], w: u32, h: u32) -> Result<()> {
         let key = path.to_string_lossy().to_string();
-        {
-            let mut cache = self.mem_cache.write();
-            cache.put(key.clone(), data.to_vec());
-        }
+        // DB first: writing the memory cache before the durable write meant a
+        // failed insert left the cache serving data that isn't in the DB.
         let conn = self.conn.read();
         conn.execute(
             "INSERT OR REPLACE INTO thumbnails (path, mtime, data, width, height, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now'))",
             params![&key, mtime as i64, data, w as i32, h as i32],
         )?;
+        drop(conn);
+        {
+            let mut cache = self.mem_cache.write();
+            cache.put(key, data.to_vec());
+        }
         self.maybe_evict()
     }
 

@@ -43,9 +43,15 @@ fn main() -> Result<()> {
             info!("Initial file from argv: {} ({}x{})", p.display(), width, height);
             window::LaunchTarget::SingleImage { path: p, width, height }
         }
-        Some(p) => {
+        Some(p) if p.is_dir() => {
             info!("Initial folder from argv: {}", p.display());
             window::LaunchTarget::Folder(p)
+        }
+        // A file we can't display would otherwise be treated as a folder,
+        // enumerate to nothing, and open a blank window with no explanation.
+        Some(p) => {
+            tracing::warn!("argv is neither an image nor a folder, ignoring: {}", p.display());
+            window::LaunchTarget::None
         }
         None => window::LaunchTarget::None,
     };

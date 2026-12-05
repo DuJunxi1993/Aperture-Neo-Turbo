@@ -33,8 +33,16 @@ pub fn decode_file(path: &Path, target_w: u32, target_h: u32) -> Result<DecodedP
     unsafe {
         use windows::Win32::System::Com::*;
 
-        // COM must be initialized per-thread; spawn_blocking does this for us
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        // COM must be initialized per-thread; spawn_blocking does this for us.
+        // The guard balances it on every exit path — without it each decode
+        // leaks a COM ref count on its blocking thread, and a thread that has
+        // been STA-initialized elsewhere would fail every later decode with
+        // RPC_E_CHANGED_MODE.
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if init.is_err() {
+            tracing::warn!("CoInitializeEx failed for {}: {init:?}", path.display());
+        }
+        let _com_guard = ComGuard(init.is_ok());
 
         let path_str: Vec<u16> = path
             .as_os_str()
@@ -79,14 +87,22 @@ pub fn decode_file(path: &Path, target_w: u32, target_h: u32) -> Result<DecodedP
             WICBitmapPaletteTypeMedianCut,
         )?;
 
-        // Allocate pixel buffer
-        let stride = tw * 4;
-        let buffer_size = (stride * th) as usize;
+        // Allocate pixel buffer. `tw * 4` and `stride * th` are computed in
+        // usize with overflow checks: a malformed header declaring a huge size
+        // would otherwise wrap in u32 (release builds have overflow-checks
+        // off), allocate a small buffer, and let CopyPixels write past it.
+        let stride = (tw as usize) * 4;
+        let buffer_size = stride
+            .checked_mul(th as usize)
+            .ok_or_else(|| anyhow::anyhow!("decode buffer size overflow ({tw}x{th})"))?;
+        if buffer_size > MAX_DECODE_BUFFER {
+            anyhow::bail!("decode buffer too large: {buffer_size} bytes ({tw}x{th})");
+        }
         let mut pixels = vec![0u8; buffer_size];
 
         converter.CopyPixels(
             std::ptr::null(),
-            stride,
+            stride as u32,
             pixels.as_mut_slice(),
         )?;
 
@@ -98,6 +114,23 @@ pub fn decode_file(path: &Path, target_w: u32, target_h: u32) -> Result<DecodedP
             source_height: src_h,
             path: path.to_string_lossy().to_string(),
         })
+    }
+}
+
+/// Refuse to allocate more than this for one decode. A real frame at the
+/// app's full-tier cap (4096×4096×4) is 64 MiB, so 1 GiB leaves generous
+/// headroom while keeping a corrupt header from requesting an absurd buffer.
+const MAX_DECODE_BUFFER: usize = 1 << 30;
+
+/// Calls `CoUninitialize` on drop, but only when our `CoInitializeEx`
+/// actually succeeded (S_OK or S_FALSE) — a failed init must not be balanced.
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
     }
 }
 

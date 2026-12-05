@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 use std::collections::VecDeque;
@@ -56,9 +57,47 @@ const FULL_RES_DIM: u32 = 4096;
 /// full image looks soft on a large display), at most `min(FULL_RES_DIM, limit)`.
 /// `limit` is the device's `max_texture_dimension_2d`; the clamp never exceeds
 /// it because egui's `load_texture` asserts on an oversized texture.
+///
+/// The lower bound is itself capped by `limit` before clamping: `u32::clamp`
+/// PANICS when `min > max`, which would happen on a device reporting a
+/// `max_texture_dimension_2d` below 1080. In that (rare) case we simply decode
+/// at the device limit instead of crashing.
 fn full_clamp(viewport_max: u32, limit: u32) -> u32 {
-    (viewport_max * 2).clamp(1080, FULL_RES_DIM.min(limit))
+    let hi = FULL_RES_DIM.min(limit).max(1);
+    let lo = 1080.min(hi);
+    (viewport_max.saturating_mul(2)).clamp(lo, hi)
 }
+
+/// Hard cap on background (prefetch + upgrade) decodes running at once,
+/// counted PER TIER.
+///
+/// `predecode_adjacent` runs every frame and re-targets the ±2 window around
+/// the current index. When the user pages fast (PageUp/PageDown), that window
+/// moves wholesale on every step, so the previous window's jobs are still
+/// decoding while new ones are spawned. Dropping a job's receiver does NOT
+/// abort its `spawn_blocking` task — the WIC decode keeps running and keeps
+/// its pixel buffer alive — so pruning alone cannot bound memory. These
+/// counters gate *spawning*: at the cap, `predecode_adjacent` skips the new
+/// targets and retries on the next frame (it runs every frame anyway).
+///
+/// Separate budgets because the tiers cost wildly different amounts: a full
+/// decode is up to 4096×4096×4 = 64 MiB, a low one 640×640×4 = 1.6 MiB. One
+/// shared cap of 4 would either starve the cheap tier or allow 4 concurrent
+/// 64 MiB buffers; 2 full + 4 low bounds the in-flight pixels at ~134 MiB.
+const MAX_INFLIGHT_FULL_DECODES: usize = 2;
+const MAX_INFLIGHT_LOW_DECODES: usize = 4;
+
+/// Maximum background prefetch results uploaded to GPU textures per frame.
+/// A full-tier upload is a 4096×4096 texture; draining a whole burst in one
+/// frame is what turns "paging fast" into a visible stall. Jobs left in the
+/// queue keep their result in the channel and are picked up next frame.
+const MAX_PREFETCH_UPLOADS_PER_FRAME: usize = 2;
+
+/// Ceiling on a single WIC decode. The main request slot is single and has no
+/// other escape hatch, so one hung decode (dropped network share, corrupt
+/// file) would freeze navigation until the app is restarted. On timeout the
+/// task reports a failure and the slot frees up.
+const DECODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Pre-decode cache for decoded images (LRU, capped). Adjacent images
 /// are decoded ahead so a fast navigation shows the target instantly
@@ -74,17 +113,22 @@ impl PredecodeCache {
         Self { entries: Mutex::new(VecDeque::new()), cap: cap.max(1) }
     }
 
-    /// Fetch (and remove) a cached image by `path` if its file `modified`
-    /// stamp matches (so a file edited on disk invalidates the entry), and
-    /// only if it is at least the requested tier. A `Low` hit is never
-    /// returned when `Full` was requested — the caller then knows to start a
-    /// full-size decode.
+    /// Fetch a cached image by `path` if its file `modified` stamp matches (so
+    /// a file edited on disk invalidates the entry), and only if it is at
+    /// least the requested tier. A `Low` hit is never returned when `Full`
+    /// was requested — the caller then knows to start a full-size decode.
+    ///
+    /// The entry is KEPT (and moved to the front): paging away and back must
+    /// stay an instant hit. Removing it meant every round trip re-decoded the
+    /// same image, which is what made back-and-forth paging thrash the decoder.
     pub fn take(&self, path: &PathBuf, modified: SystemTime, min_tier: Tier)
         -> Option<Arc<DecodedGpuImage>>
     {
         let mut e = self.entries.lock();
         let pos = e.iter().position(|(p, m, _, t)| p == path && *m == modified && tier_at_least(*t, min_tier))?;
-        let (_, _, img, _) = e.remove(pos).unwrap();
+        let entry = e.remove(pos).unwrap();
+        let img = entry.2.clone();
+        e.push_front(entry);
         Some(img)
     }
 
@@ -169,6 +213,27 @@ pub struct DecodeCoordinator {
     /// needs a FULL upgrade. `poll` consumes it after the low decode lands to
     /// kick the full-size decode.
     pending_upgrade_path: Mutex<Option<PathBuf>>,
+    /// Paths in the current ±2 pre-decode window. `predecode_adjacent` writes
+    /// it; `drain_prefetch` uses it to discard results for images the user has
+    /// already paged past — without it, every stale decode in a burst gets a
+    /// full-size GPU upload that is thrown away one frame later.
+    wanted: Mutex<Vec<PathBuf>>,
+    /// Live count of background decode tasks (prefetch + upgrade), per tier.
+    /// Bumped in `spawn_decode`, decremented by an RAII guard inside the
+    /// spawned task so a panic or early return can't leak a slot. See
+    /// `MAX_INFLIGHT_FULL_DECODES` / `MAX_INFLIGHT_LOW_DECODES`.
+    inflight_full: Arc<AtomicUsize>,
+    inflight_low: Arc<AtomicUsize>,
+}
+
+/// Decrements the in-flight background-decode counter when the spawned decode
+/// task finishes (or unwinds), so the cap can't be leaked.
+struct InflightGuard(Arc<AtomicUsize>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// A background pre-decode job. `rx` receives the decode result; `path` +
@@ -213,6 +278,17 @@ impl DecodeCoordinator {
             precache: PredecodeCache::new(5),
             displayed_path: Mutex::new(PathBuf::new()),
             pending_upgrade_path: Mutex::new(None),
+            wanted: Mutex::new(Vec::new()),
+            inflight_full: Arc::new(AtomicUsize::new(0)),
+            inflight_low: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Whether another background decode of `tier` may be spawned.
+    fn has_decode_slot(&self, tier: Tier) -> bool {
+        match tier {
+            Tier::Full => self.inflight_full.load(Ordering::Relaxed) < MAX_INFLIGHT_FULL_DECODES,
+            Tier::Low => self.inflight_low.load(Ordering::Relaxed) < MAX_INFLIGHT_LOW_DECODES,
         }
     }
 
@@ -250,6 +326,13 @@ impl DecodeCoordinator {
         // Release the nav lock before taking a cache hit / spawning decode.
         drop(nav_guard);
 
+        // Already on screen (e.g. a queued step replayed after the index came
+        // back round): don't re-decode and don't slide the image onto itself.
+        if *self.displayed_path.lock() == path {
+            self.request_full_upgrade(path, modified);
+            return 0;
+        }
+
         // Full-quality cache hit → display instantly (no WIC wait). Keyed on
         // file mtime so a file edited on disk invalidates the stale entry.
         if let Some(cached) = self.precache.take(&path, modified, Tier::Full) {
@@ -280,7 +363,7 @@ impl DecodeCoordinator {
         *next += 1;
         let id = *next;
         drop(next);
-        let rx = self.spawn_decode(path.clone(), LOW_RES_DIM, LOW_RES_DIM, SlideDir::None, id);
+        let rx = self.spawn_decode(path.clone(), LOW_RES_DIM, LOW_RES_DIM, SlideDir::None, id, Tier::Low);
         *self.pending.lock() = Some(rx);
         id
     }
@@ -291,22 +374,33 @@ impl DecodeCoordinator {
     /// that warms `precache` (Full) and, if the full decode lands while this
     /// path is still the displayed image, `drain_prefetch` applies it to the
     /// viewer as well — sharpening the low frame in place with a direct cut.
-    fn request_full_upgrade(&self, path: PathBuf, modified: SystemTime) {
+    ///
+    /// Returns `false` when no full decode could be started (all slots busy),
+    /// so the caller can retry on a later frame instead of silently leaving
+    /// the image stuck at 640 px.
+    fn request_full_upgrade(&self, path: PathBuf, modified: SystemTime) -> bool {
         tracing::debug!("request_current: upgrading {} to full", path.display());
         let viewport = self.viewer.lock().viewport_size();
         let tw = full_clamp(viewport.0.max(viewport.1), self.max_texture_dim);
         let th = full_clamp(viewport.0.max(viewport.1), self.max_texture_dim);
         let mut jobs = self.prefetch.lock();
-        let existing = jobs.iter().any(|j| j.path == path);
+        let existing = jobs.iter().any(|j| j.path == path && j.tier == Tier::Full);
         if !existing {
-            let rx = self.spawn_decode(path.clone(), tw, th, SlideDir::None, 0);
+            // Respect the in-flight cap: at the limit the upgrade waits for a
+            // slot instead of stacking another 64 MB decode on a burst.
+            if !self.has_decode_slot(Tier::Full) {
+                return false;
+            }
+            let rx = self.spawn_decode(path.clone(), tw, th, SlideDir::None, 0, Tier::Full);
             jobs.push(PrefetchJob { path, modified, rx, tier: Tier::Full, upgrade: true });
+            true
         } else {
-            // An in-flight prefetch already covers this path; mark it as an
-            // upgrade so it applies to the viewer if still displayed.
-            if let Some(j) = jobs.iter_mut().find(|j| j.path == path) {
+            // A full decode for this path is already in flight; mark it so it
+            // sharpens the viewer if the image is still on screen.
+            if let Some(j) = jobs.iter_mut().find(|j| j.path == path && j.tier == Tier::Full) {
                 j.upgrade = true;
             }
+            true
         }
     }
 
@@ -323,18 +417,38 @@ impl DecodeCoordinator {
         th: u32,
         direction: SlideDir,
         id: u64,
+        tier: Tier,
     ) -> oneshot::Receiver<DecodeResponse> {
         let (tx, rx) = oneshot::channel();
 
         let path_for_error = path.clone();
         let path_for_send = path.clone();
+        let counter = match tier {
+            Tier::Full => self.inflight_full.clone(),
+            Tier::Low => self.inflight_low.clone(),
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
 
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                decode_file(&path, tw, th)
-            })
+            // Releases the in-flight slot however this task ends.
+            let _guard = InflightGuard(counter);
+            // A hung WIC decode (dropped network share, corrupt file) would
+            // otherwise hold the single main-request slot forever and freeze
+            // navigation until restart.
+            let result = match tokio::time::timeout(
+                DECODE_TIMEOUT,
+                tokio::task::spawn_blocking(move || {
+                    decode_file(&path, tw, th)
+                }),
+            )
             .await
-            .unwrap_or_else(|e| Err(anyhow::anyhow!("Join error: {}", e)));
+            {
+                Ok(joined) => joined.unwrap_or_else(|e| Err(anyhow::anyhow!("Join error: {}", e))),
+                Err(_) => Err(anyhow::anyhow!(
+                    "decode timed out after {}s",
+                    DECODE_TIMEOUT.as_secs()
+                )),
+            };
 
             match result {
                 Ok(pixels) => {
@@ -383,44 +497,65 @@ impl DecodeCoordinator {
     /// on WIC. Never touches the viewer — it only fills `precache`. Call
     /// after a navigation lands.
     pub fn predecode_adjacent(&self) {
-        let nav_guard = self.nav.lock();
-        let items = nav_guard.items().to_vec();
-        let idx = nav_guard.current_index();
-        let count = items.len();
-        // No images (e.g. a folder with nothing decodable) → nothing to
-        // pre-decode, and the modulo below would panic on `% 0`.
-        if count == 0 {
-            return;
-        }
-        let viewport = { self.viewer.lock().viewport_size() };
-        let full_dim = full_clamp(viewport.0.max(viewport.1), self.max_texture_dim);
-        drop(nav_guard);
+        // Build the ±2 window WITHOUT cloning the whole item list: this runs
+        // every frame, and `items().to_vec()` on a 10k-image folder cloned
+        // 10k PathBufs per frame just to read four of them.
+        let (targets, full_dim) = {
+            let nav_guard = self.nav.lock();
+            let count = nav_guard.count();
+            // No images (e.g. a folder with nothing decodable) → nothing to
+            // pre-decode, and the modulo below would panic on `% 0`.
+            if count == 0 {
+                return;
+            }
+            let idx = nav_guard.current_index();
+            let items = nav_guard.items();
+            let viewport = { self.viewer.lock().viewport_size() };
+            let full_dim = full_clamp(viewport.0.max(viewport.1), self.max_texture_dim);
 
-        // Candidate window: ±2 around the current index. The immediate
-        // neighbours (±1) are decoded FULL so a single tapped next is a full
-        // instant hit (and can slide); the far neighbours (±2) are decoded
-        // LOW so warm-up is near-free and a quick flick-past shows something
-        // instead of a blank frame (then upgrades to full in the background).
-        let mut targets: Vec<(PathBuf, SystemTime, Tier)> = Vec::with_capacity(4);
-        for d in 1..=2 {
-            // `count` is > 0 here (guarded above). Use `d % count` so the
-            // subtraction `idx + count - (d % count)` can't underflow a
-            // usize when count < d (e.g. count=1, d=2): `% count` gives 0,
-            // so `idx + count - 0 = count`, then `% count = 0` — safe.
-            let tier = if d == 1 { Tier::Full } else { Tier::Low };
-            let back = (idx + count - d % count) % count;
-            let fwd = (idx + d) % count;
-            if let Some(it) = items.get(back) {
-                targets.push((it.path.clone(), it.modified, tier));
+            // Candidate window: ±2 around the current index. The immediate
+            // neighbours (±1) are decoded FULL so a single tapped next is a full
+            // instant hit (and can slide); the far neighbours (±2) are decoded
+            // LOW so warm-up is near-free and a quick flick-past shows something
+            // instead of a blank frame (then upgrades to full in the background).
+            let mut targets: Vec<(PathBuf, SystemTime, Tier)> = Vec::with_capacity(4);
+            let push = |i: usize, tier: Tier, out: &mut Vec<(PathBuf, SystemTime, Tier)>| {
+                // `back`/`fwd` can land on the current index when the folder
+                // has 1-2 images — skip those, they'd decode what's on screen.
+                if i == idx { return; }
+                if let Some(it) = items.get(i) {
+                    out.push((it.path.clone(), it.modified, tier));
+                }
+            };
+            for d in 1..=2 {
+                // `count` is > 0 here (guarded above). Use `d % count` so the
+                // subtraction `idx + count - (d % count)` can't underflow a
+                // usize when count < d (e.g. count=1, d=2): `% count` gives 0,
+                // so `idx + count - 0 = count`, then `% count = 0` — safe.
+                let tier = if d == 1 { Tier::Full } else { Tier::Low };
+                push((idx + count - d % count) % count, tier, &mut targets);
+                push((idx + d) % count, tier, &mut targets);
             }
-            if let Some(it) = items.get(fwd) {
-                targets.push((it.path.clone(), it.modified, tier));
-            }
-        }
+            (targets, full_dim)
+        };
+
+        // Publish the window so `drain_prefetch` can drop results for images
+        // the user has already paged past.
+        let wanted: Vec<PathBuf> = targets.iter().map(|(p, _, _)| p.clone()).collect();
+        let displayed = self.displayed_path.lock().clone();
+        *self.wanted.lock() = wanted.clone();
 
         let mut jobs = self.prefetch.lock();
-        // Drop prefetch jobs for paths that are already cached (re-run must
-        // not re-decode what's already warm).
+        // Drop in-flight jobs that fell out of the window. Their decodes keep
+        // running (dropping the receiver doesn't abort `spawn_blocking`), but
+        // nobody will upload or cache the result. Without this, a fast page
+        // sequence leaves one job per passed image in the vector.
+        //
+        // The displayed path is always kept: `request_current` may be waiting
+        // on an in-flight full decode for it, and dropping that job would make
+        // the same image decode twice.
+        jobs.retain(|j| j.path == displayed || wanted.iter().any(|p| *p == j.path));
+        // Warm the window until the in-flight cap is reached.
         for (path, modified, tier) in targets {
             if self.precache.contains(&path, modified, tier) {
                 continue;
@@ -428,11 +563,15 @@ impl DecodeCoordinator {
             if jobs.iter().any(|j| j.path == path) {
                 continue;
             }
+            if !self.has_decode_slot(tier) {
+                // At the cap — try again next frame (this runs every frame).
+                break;
+            }
             let (td, clim) = match tier {
                 Tier::Full => (full_dim, full_dim),
                 Tier::Low => (LOW_RES_DIM, LOW_RES_DIM),
             };
-            let rx = self.spawn_decode(path.clone(), td, clim, SlideDir::None, 0);
+            let rx = self.spawn_decode(path.clone(), td, clim, SlideDir::None, 0, tier);
             jobs.push(PrefetchJob { path, modified, rx, tier, upgrade: false });
         }
     }
@@ -448,85 +587,87 @@ impl DecodeCoordinator {
             Some(rx) => rx,
             None => return None,
         };
+        // `None` = the slot freed without a result (decode task cancelled /
+        // runtime shutting down). It must still fall through to the queue
+        // replay below, otherwise `queued_steps` is never drained and the nav
+        // index stays permanently ahead of what's on screen.
         let resp = match rx.try_recv() {
-            Ok(r) => r,
+            Ok(r) => Some(r),
             Err(oneshot::error::TryRecvError::Empty) => return None,
             Err(oneshot::error::TryRecvError::Closed) => {
                 *pending = None;
-                return None;
+                None
             }
         };
 
         *pending = None;
         drop(pending);
 
-        let current = *self.next_id.lock();
-        if resp.id != current {
-            tracing::debug!("Discarding stale decode {} (current={})", resp.id, current);
-        } else if !resp.result.is_success {
-            tracing::warn!("Decode failed for {}: {:?}", resp.path.display(), resp.result.error_message);
-        } else if let Some(pixels) = resp.pixels {
-            // Upload to an egui texture on the main thread and hand it to
-            // the viewer, which stores it in `current_gpu` so the egui
-            // painter can render it next frame.
-            if let Some(gpu_image) = self.upload_pixels(&pixels) {
-                *self.displayed_path.lock() = resp.path.clone();
-                self.viewer.lock().set_image_gpu(gpu_image, resp.direction);
+        let mut landed_id = None;
+        if let Some(resp) = resp {
+            let current = *self.next_id.lock();
+            if resp.id != current {
+                tracing::debug!("Discarding stale decode {} (current={})", resp.id, current);
+            } else if !resp.result.is_success {
+                tracing::warn!("Decode failed for {}: {:?}", resp.path.display(), resp.result.error_message);
+            } else if let Some(pixels) = resp.pixels {
+                // Upload to an egui texture on the main thread and hand it to
+                // the viewer, which stores it in `current_gpu` so the egui
+                // painter can render it next frame.
+                if let Some(gpu_image) = self.upload_pixels(pixels) {
+                    *self.displayed_path.lock() = resp.path.clone();
+                    self.viewer.lock().set_image_gpu(gpu_image, resp.direction);
+                }
+                landed_id = Some(resp.id);
             }
         }
 
         // If the just-landed decode was a LOW preview that still needs a
         // FULL upgrade, kick the full-size decode now (it runs as a
         // prefetch, warming the cache and sharpening the displayed image).
-        if let Some(p) = self.pending_upgrade_path.lock().take() {
+        // The path is only cleared once the upgrade actually started, so a
+        // slot-starved burst retries on the next frame instead of leaving the
+        // image stuck at 640 px forever.
+        let pending_up = self.pending_upgrade_path.lock().clone();
+        if let Some(p) = pending_up {
             if *self.displayed_path.lock() == p {
                 let modified = self.nav.lock().current().map(|it| it.modified).unwrap_or_else(|| {
                     // Fall back to a 0-mod stamp; only used for cache keying.
                     std::time::SystemTime::UNIX_EPOCH
                 });
-                self.request_full_upgrade(p, modified);
+                if self.request_full_upgrade(p, modified) {
+                    *self.pending_upgrade_path.lock() = None;
+                }
+            } else {
+                // The user moved on; nothing to sharpen.
+                *self.pending_upgrade_path.lock() = None;
             }
         }
 
-        // Replay the next queued navigation step (sequential display). While
-        // there are still steps queued, the target will be replaced again
-        // immediately, so skip the slide (direct cut) for intermediate steps;
-        // only the final settled step plays the full slide. This keeps a fast
-        // held walk responsive instead of animating every intermediate frame.
-        let mut nq = self.queued_steps.lock();
-        let next_step = nq.pop_front();
-        let more_queued = !nq.is_empty();
-        drop(nq);
+        // Replay the next queued navigation step. The queue is cover-style
+        // (overwritten to the newest direction), so at most one step is ever
+        // waiting and the target is always the latest index — a direct cut is
+        // the right presentation for it.
+        let next_step = self.queued_steps.lock().pop_front();
         if let Some(dir) = next_step {
-            let display_dir = if more_queued { SlideDir::None } else { dir };
-            self.viewer.lock().set_slide_duration(0.35);
-            self.request_current(display_dir);
-        } else {
-            // Queue drained — back to the full-duration slide.
-            self.viewer.lock().set_slide_duration(0.35);
+            self.request_current(dir);
         }
 
-        // Drain background prefetches: upload + cache them so the next
-        // navigation is an instant hit.
-        Some(resp.id)
+        landed_id
     }
 
-    /// Upload `pixels` to an egui texture (main thread). Returns the
-    /// image, or `None` if the upload failed.
-    fn upload_pixels(&self, pixels: &DecodedPixels) -> Option<Arc<DecodedGpuImage>> {
+    /// Upload `pixels` to an egui texture (main thread). Takes ownership so
+    /// the 64 MiB pixel buffer is moved into the upload instead of cloned.
+    /// Returns the image, or `None` if the upload failed.
+    fn upload_pixels(&self, pixels: DecodedPixels) -> Option<Arc<DecodedGpuImage>> {
+        let (path, width, height) = (pixels.path.clone(), pixels.width, pixels.height);
         match DecodedGpuImage::from_pixels(&self.ctx, pixels) {
             Ok(gpu_image) => {
-                tracing::info!(
-                    "Uploaded egui texture for {} ({}x{})",
-                    pixels.path, pixels.width, pixels.height,
-                );
+                tracing::info!("Uploaded egui texture for {} ({}x{})", path, width, height);
                 Some(Arc::new(gpu_image))
             }
             Err(e) => {
-                tracing::error!(
-                    "Failed to upload egui texture for {}: {}",
-                    pixels.path, e,
-                );
+                tracing::error!("Failed to upload egui texture for {}: {}", path, e);
                 None
             }
         }
@@ -535,9 +676,23 @@ impl DecodeCoordinator {
     /// Drain completed background prefetch decodes and cache the GPU
     /// images. Failed/incomplete prefetches are dropped silently.
     fn drain_prefetch(&self) {
+        // Snapshot both filters BEFORE taking the jobs lock so the two locks
+        // are never held at once (parking_lot is not reentrant, and lock order
+        // must stay consistent with `predecode_adjacent`).
+        let wanted: Vec<PathBuf> = self.wanted.lock().clone();
+        let displayed = self.displayed_path.lock().clone();
         let mut jobs = self.prefetch.lock();
+        let mut uploads = 0usize;
         let mut i = 0;
         while i < jobs.len() {
+            // Budget check BEFORE `try_recv`: once a result is pulled out of
+            // the channel it can't be put back, and dropping it means the
+            // next `predecode_adjacent` sees a cold cache and decodes the
+            // same image again. Leaving it in the channel lets the next frame
+            // upload it.
+            if uploads >= MAX_PREFETCH_UPLOADS_PER_FRAME {
+                break;
+            }
             let done = match jobs[i].rx.try_recv() {
                 Ok(r) => Some(r),
                 Err(oneshot::error::TryRecvError::Empty) => {
@@ -551,16 +706,23 @@ impl DecodeCoordinator {
             };
             let Some(resp) = done else { continue };
             let job = jobs.swap_remove(i);
+            // Skip results the user has already paged past: uploading a
+            // 4096×4096 texture that is dropped one frame later is exactly the
+            // stall that makes fast paging feel like a hang. An `upgrade` job
+            // for the image still on screen is always honoured.
+            let live_upgrade = job.upgrade && job.tier == Tier::Full && job.path == displayed;
+            let still_wanted = wanted.iter().any(|p| *p == job.path);
+            if !(live_upgrade || still_wanted) {
+                continue;
+            }
             if resp.result.is_success {
                 if let Some(pixels) = resp.pixels {
-                    if let Some(gpu_image) = self.upload_pixels(&pixels) {
+                    if let Some(gpu_image) = self.upload_pixels(pixels) {
+                        uploads += 1;
                         self.precache.insert(job.path.clone(), job.modified, gpu_image.clone(), job.tier);
                         // This was a full-size upgrade for an image still
                         // displayed as low → sharpen it in place (direct cut).
-                        if job.upgrade
-                            && job.tier == Tier::Full
-                            && *self.displayed_path.lock() == job.path
-                        {
+                        if live_upgrade {
                             self.viewer.lock().set_image_gpu(gpu_image, SlideDir::None);
                         }
                     }
@@ -576,8 +738,17 @@ impl DecodeCoordinator {
     pub fn clear_caches(&self) {
         self.precache.clear();
         // Dropping the receivers makes the tokio send a no-op (Closed),
-        // which drain_prefetch will later prune.
+        // which drain_prefetch will later prune. The in-flight counters are
+        // deliberately NOT reset: the dropped tasks are still decoding and
+        // will decrement them themselves when they finish.
         self.prefetch.lock().clear();
+        self.wanted.lock().clear();
+        // Also drop the main request: a decode for the PREVIOUS folder that
+        // lands after the switch would otherwise be applied to the viewer for
+        // one frame, showing an image from the folder the user just left.
+        *self.pending.lock() = None;
+        *self.pending_upgrade_path.lock() = None;
+        self.queued_steps.lock().clear();
     }
 
     /// True while navigation steps are still waiting to be displayed.
