@@ -203,8 +203,18 @@ impl Direct2DViewer {
         // (below) overwrites offset_x/offset_y/zoom for the next image.
         // The iOS slide needs this so the outgoing image is drawn at its
         // own size/rotation, not the incoming image's.
-        self.prev_offset_x = self.offset_x;
-        self.prev_offset_y = self.offset_y;
+        //
+        // The centre comes from `current_animated_centre`, not `offset_x`
+        // directly: while a slide is in flight `offset_x` is where the image
+        // is *heading*, while the pixels on screen are partway between. Using
+        // the settled position made an interrupted slide snap to its
+        // destination before sliding out from there.
+        //
+        // Must run BEFORE `self.slide_dir = direction` so the helper still sees
+        // the inbound animation's direction and progress.
+        let (from_x, from_y) = self.current_animated_centre();
+        self.prev_offset_x = from_x;
+        self.prev_offset_y = from_y;
         self.prev_zoom = self.zoom;
         self.prev_rot_deg = self.rotation_deg;
         self.rotation = 0;
@@ -223,7 +233,7 @@ impl Direct2DViewer {
             let outgoing = self.current_gpu.take();
             self.current_gpu = Some(image);
             self.previous_gpu = outgoing;
-            self.animator.start_slide(direction, self.viewport_w as f32);
+            self.animator.start_slide(direction);
         } else {
             // Non-directional load (folder change / held-arrow fast paging /
             // page jump): swap instantly — nothing to slide, so move the
@@ -244,6 +254,29 @@ impl Direct2DViewer {
             .map(|g| g.average_luminance)
             .unwrap_or(0.5);
         self.compute_fit();
+    }
+
+    /// The current image's centre as it is being DRAWN right now. During a
+    /// slide that is the interpolated position, not the settled fit.
+    ///
+    /// Used by `set_image_gpu` so replacing the image mid-slide continues from
+    /// where the pixels visually are instead of jumping to the target.
+    fn current_animated_centre(&self) -> (f32, f32) {
+        if !self.animator.is_sliding() {
+            return (self.offset_x, self.offset_y);
+        }
+        let t = self.animator.slide_progress();
+        let dir = match self.slide_dir {
+            SlideDir::Next => 1.0,
+            SlideDir::Previous => -1.0,
+            SlideDir::None => 0.0,
+        };
+        // Mirrors the incoming-image branch of `screen_affine`: the centre
+        // rides `offset + dir*VW*(1−t)`.
+        (
+            self.offset_x + dir * self.viewport_w as f32 * (1.0 - t),
+            self.offset_y,
+        )
     }
 
     /// The image→screen affine for either the current image
@@ -740,10 +773,6 @@ impl Direct2DViewer {
             );
             self.start_rect_anim_eased(from, target, 0.28, Easing::EaseInOut);
         }
-    }
-
-    pub fn set_slide_duration(&mut self, secs: f32) {
-        self.animator.set_slide_duration(secs);
     }
 
     pub fn zoom_1_to_1(&mut self) {

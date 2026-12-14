@@ -226,6 +226,18 @@ impl FileTree {
         }
     }
 
+    /// Subdirectories of `dir`, in the tree's current sort order.
+    ///
+    /// Reuses `enumerate_subdirs` so folder cycling and the tree itself can
+    /// never disagree about ordering, hidden entries, or reparse points.
+    pub fn sorted_sibling_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+        let sort = self.sort();
+        enumerate_subdirs(dir, sort)
+            .into_iter()
+            .map(|n| n.path)
+            .collect()
+    }
+
     /// Rebuild the "Recent" root's children from the settings list.
     pub fn refresh_recent(&self, folders: &[PathBuf]) {
         let mut state = self.state.lock();
@@ -365,6 +377,23 @@ fn enumerate_subdirs(dir: &Path, sort: FolderSort) -> Vec<TreeNode> {
         let Ok(ft) = ent.file_type() else { continue };
         if !ft.is_dir() {
             continue;
+        }
+        // Skip reparse points (junctions, symlinks). Windows ships several
+        // that point back up the tree — `C:\Users\All Users` →
+        // `C:\ProgramData`, `C:\Documents and Settings` → `C:\Users` — so
+        // following them is how a tree walk can loop. `reveal` expands every
+        // ancestor, so a cycle would make the recursive draw never terminate.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if ent
+                .metadata()
+                .map(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                .unwrap_or(false)
+            {
+                continue;
+            }
         }
         // Skip hidden (`.` prefix on Unix; on Windows, check the
         // `hidden` attribute via metadata).

@@ -18,8 +18,17 @@ mod theme;
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                // `wgpu_core` logs an `info!` on every `device.poll()` — once
+                // per frame — so the global `info` level wrote a line to
+                // stdout ~60 times a second (and, in release, stdout goes
+                // nowhere: the binary is windows_subsystem="windows").
+                // naga also dumps every generated shader at info. Keep our own
+                // crates informative, quiet the GPU stack.
+                tracing_subscriber::EnvFilter::new(
+                    "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,egui_wgpu=warn",
+                )
+            }),
         )
         .init();
 

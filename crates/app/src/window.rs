@@ -341,6 +341,28 @@ thread_local! {
     /// prefetch thumbnails in the direction of scroll (below = larger
     /// indices, above = smaller) so a fast scroll doesn't flash placeholders.
     static THUMB_LAST_SCROLL_Y: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Measured vertical pitch of one thumbnail row (logical px), including
+    /// the inter-row gap. The grid is virtualised: only rows intersecting the
+    /// clip rect are laid out, and the rows above/below are standing in as
+    /// `add_space`. That needs the pitch BEFORE anything is drawn, so the first
+    /// frame uses an estimate and every later frame reuses the height actually
+    /// measured from a laid-out row (0.0 = not measured yet).
+    static THUMB_ROW_PITCH: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Which list PageUp / PageDown cycles through.
+///
+/// Deliberately separate from `ACTIVE_ROOT`: that one also decides which tree
+/// root draws the current-folder highlight, and the two diverge. Clicking a
+/// Recent entry sets both, but then opening a folder from the dialog / a drop
+/// / "browse" must move cycling back to the directory scope while the tree
+/// highlight has no reason to follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CycleScope {
+    Favorites,
+    Recent,
+    /// Sibling image folders of the current album, in the tree's sort order.
+    Directory,
 }
 
 /// What the process was launched with.
@@ -452,10 +474,15 @@ pub fn light_palette() -> Palette { Palette {
     accent: egui::Color32::from_rgb(0x5e, 0x6a, 0xd2),
     accent_hover: egui::Color32::from_rgb(0x71, 0x70, 0xff),
     selection_text: egui::Color32::from_rgb(0x5e, 0x6a, 0xd2),
-    hover_fill: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 12),
-    button_fill: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 14),
-    button_hover: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 24),
-    card_stroke: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 20),
+    hover_fill: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 16),
+    // Light surfaces need a heavier wash than dark ones to read as a raised
+    // control: at alpha 14 the button (#e8e8e8) sat only ~14 levels below the
+    // #f6f6f6 panel and effectively disappeared. 26 puts it at ~#e3e3e3 with a
+    // clearly visible outline; hover goes further so the state change is
+    // unmistakable.
+    button_fill: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 26),
+    button_hover: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 42),
+    card_stroke: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 32),
     separator: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 30),
     toggle_on: egui::Color32::from_rgb(0x2e, 0x7d, 0x32),
     selected_card_fill: egui::Color32::from_rgba_unmultiplied(94, 106, 210, 30),
@@ -578,6 +605,14 @@ pub struct MainWindow {
     wgpu_state: Option<WgpuState>,
     egui_state: Option<EguiState>,
     _pending_egui_output: Option<PendingEguiOutput>,
+    /// Texture `set` deltas that could not be uploaded because the surface was
+    /// unavailable that frame (lost / outdated / timeout). egui emits each
+    /// `set` delta exactly once and afterwards assumes the texture exists;
+    /// dropping one desyncs egui's TextureManager from egui-wgpu forever. The
+    /// image never appears, and the next *partial* update of that id (the font
+    /// atlas growing a new glyph) hits egui-wgpu's `.expect("Tried to update a
+    /// texture that has not been allocated yet")` — fatal under panic="abort".
+    deferred_texture_sets: Vec<(egui::TextureId, egui::epaint::ImageDelta)>,
 
     // ── GPU / decode / viewer state ──────────────────────────────
     viewer: Option<Arc<Mutex<Direct2DViewer>>>,
@@ -620,6 +655,12 @@ pub struct MainWindow {
 
     // ── UI chrome / animation state ──────────────────────────────
     show_shortcut_help: bool,
+    /// Transient status message and the instant it was raised. Several
+    /// actions (copy path, set wallpaper, skip an empty folder, skip a
+    /// favorite that has no images, failed decode) previously only wrote a
+    /// log line, so clicking them appeared to do nothing. Shown for
+    /// `TOAST_TTL`, then dropped.
+    toast: Option<(String, std::time::Instant)>,
     /// Whether the title-bar ⚙ settings dropdown is open.
     show_settings_menu: bool,
     /// Physical-pixel rect of the floating fullscreen toolbar (in logical
@@ -736,6 +777,9 @@ pub struct MainWindow {
     nav_press_at: Option<std::time::Instant>,
     /// When the last page jump fired, for rate-limiting Ctrl+Arrow paging.
     nav_last_page_jump: Option<std::time::Instant>,
+    /// Which list PageUp / PageDown cycles through. Set explicitly by every
+    /// navigation entry point — see `CycleScope`.
+    cycle_scope: CycleScope,
 }
 
 pub struct WgpuState {
@@ -769,7 +813,35 @@ impl MainWindow {
         let nav = Arc::new(parking_lot::Mutex::new(NavigationService::new()));
         let settings = SettingsStore::new().expect("failed to load settings");
         let last = settings.window_size().unwrap_or((DEFAULT_W, DEFAULT_H));
-        let thumb_cache = Arc::new(ThumbCache::new(ThumbCacheConfig::default()).expect("failed to init cache"));
+        // The thumbnail DB is a cache, not a requirement. A corrupt file, a
+        // read-only or full disk, or a policy-locked directory used to abort
+        // startup through this `expect` — from the user's side, double-clicking
+        // the app simply did nothing. Degrade instead: temp DB, then memory.
+        let thumb_cache = Arc::new(
+            match ThumbCache::new(ThumbCacheConfig::default()) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("thumbnail DB unavailable ({e:#}); trying a temp file");
+                    let mut cfg = ThumbCacheConfig::default();
+                    cfg.db_path = std::env::temp_dir()
+                        .join(format!("aperture-thumbs-{}.db", std::process::id()));
+                    match ThumbCache::new(cfg) {
+                        Ok(c) => c,
+                        Err(e2) => {
+                            tracing::error!(
+                                "thumbnail cache disabled, using memory only: {e2:#}"
+                            );
+                            ThumbCache::in_memory().unwrap_or_else(|e3| {
+                                // Nothing writable at all; a cache-less session
+                                // is still better than refusing to start.
+                                tracing::error!("in-memory thumbnail cache failed: {e3:#}");
+                                std::process::exit(1);
+                            })
+                        }
+                    }
+                }
+            }
+        );
 
         // Persist the default size on first run so the next launch
         // opens at the same size even if the user never resizes.
@@ -863,10 +935,12 @@ impl MainWindow {
             is_fullscreen: false,
             router: RouterState::new(),
             last_double_click: None,
+            toast: None,
             nav_intent: None,
             nav_last_step: None,
             nav_press_at: None,
             nav_last_page_jump: None,
+            cycle_scope: CycleScope::Directory,
             initial_folder: folder,
             show_shortcut_help: false,
             show_settings_menu: false,
@@ -896,6 +970,7 @@ impl MainWindow {
             drawer_luminance_at: None,
             drawer_draw: None,
             _pending_egui_output: None,
+            deferred_texture_sets: Vec::new(),
             pan_active: false,
             pan_last: (0.0, 0.0),
             theme: theme_setting,
@@ -1605,6 +1680,7 @@ let window = event_loop.create_window(
                 "navigate_to_folder: {} has no images — keeping current view",
                 path.display()
             );
+            self.show_toast("That folder has no images");
             return;
         }
         if let Err(e) = self.nav.lock().navigate_folder(path.clone()) {
@@ -1658,6 +1734,12 @@ let window = event_loop.create_window(
         self.handle_navigation_jump(delta);
     }
 
+    /// Raise a transient status message (see `MainWindow::toast`).
+    fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), std::time::Instant::now()));
+        if let Some(window) = &self.window { window.request_redraw(); }
+    }
+
     /// Stop the slide-show auto-advance. Called whenever the image list the
     /// timer was paging through is replaced (folder switch, drop, launch
     /// target) so the show never keeps advancing on its own.
@@ -1677,9 +1759,9 @@ let window = event_loop.create_window(
         ((vh / card_h).floor() as usize).clamp(1, 100)
     }
 
-    /// PageUp / PageDown: cycle among folders in the tree root the user last
-    /// clicked (ACTIVE_ROOT): Favorites → favorites list, Recent → recent
-    /// list, This PC → sibling folders (same parent) that contain images.
+    /// PageUp / PageDown: cycle albums within the scope the user last
+    /// navigated from — Favorites list, Recent list, or the sibling image
+    /// folders of the current album (in the tree's sort order).
     fn handle_cycle_folder(&mut self, dir: i32) {
         let Some(cur) = self.nav.lock().current().map(|i| i.path.clone()) else { return };
         // The cycle list is "sibling folders of the current folder that
@@ -1689,11 +1771,10 @@ let window = event_loop.create_window(
         // contains all the sibling albums the user wants to jump between.
         let current_album = cur.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cur.clone());
 
-        let active_root = ACTIVE_ROOT.load(std::sync::atomic::Ordering::Relaxed);
-        let (list, kind) = match active_root {
-            0 => (self.settings.favorite_folders(), "favorites"),
-            1 => (self.settings.recent_folders(), "recent"),
-            _ => {
+        let (list, kind) = match self.cycle_scope {
+            CycleScope::Favorites => (self.settings.favorite_folders(), "favorites"),
+            CycleScope::Recent => (self.settings.recent_folders(), "recent"),
+            CycleScope::Directory => {
                 // An album sitting directly in a drive root has no parent to
                 // scan siblings from. Falling back to the album itself would
                 // enumerate the whole drive root (tens of thousands of
@@ -1702,17 +1783,16 @@ let window = event_loop.create_window(
                     tracing::debug!("cycle_folder: album has no parent — skipping");
                     return;
                 };
-                let siblings = std::fs::read_dir(&folder)
-                    .map(|rd| {
-                        let mut v: Vec<PathBuf> = rd
-                            .flatten()
-                            .map(|e| e.path())
-                            .filter(|p| p.is_dir() && Self::folder_has_images(p))
-                            .collect();
-                        v.sort();
-                        v
-                    })
-                    .unwrap_or_default();
+                // Same enumeration (and therefore the same ordering, hidden
+                // filtering and reparse-point skipping) as the tree itself, so
+                // cycling matches what the user sees when sorting by created /
+                // modified time.
+                let siblings = self
+                    .file_tree
+                    .sorted_sibling_dirs(&folder)
+                    .into_iter()
+                    .filter(|p| Self::folder_has_images(p))
+                    .collect::<Vec<_>>();
                 (siblings, "siblings")
             }
         };
@@ -1782,6 +1862,8 @@ let window = event_loop.create_window(
     /// Blocks A+B: coordinator poll, arrow-nav tick, slideshow tick, viewer bg sync.
     fn tick_pre_frame(&mut self) {
         let pal = self.pal();
+        // Collected inside the `&self.coordinator` borrow, raised after it ends.
+        let mut pending_toast: Option<String> = None;
         let dt = self.last_frame.map(|t| t.elapsed().as_secs_f32()).unwrap_or(1.0 / 60.0);
         // 1. Poll decode coordinator
         if let Some(coordinator) = &self.coordinator {
@@ -1792,7 +1874,13 @@ let window = event_loop.create_window(
             // Phase 5 的 Wait), the next render fires
             // automatically; we don't need an explicit
             // request_redraw() here.
-            coordinator.poll();
+            let landed = coordinator.poll();
+            let _ = landed;
+            // Surface a decode failure instead of silently leaving the
+            // previous image on screen while the status bar names the new file.
+            if let Some(err) = coordinator.take_error() {
+                pending_toast = Some(err);
+            }
             // Warm the pre-decode cache for the current image's ±2
             // neighbours so a fast navigation hits the cache (instant)
             // instead of blocking on WIC.
@@ -1840,6 +1928,16 @@ let window = event_loop.create_window(
         // Advance the edge-drawer state machine (left-edge auto-expand tree
         // menu). Stored in `drawer_draw` for `build_egui_ui` to render.
         self.drawer_draw = self.tick_drawer(dt);
+
+        // Expire the transient toast.
+        if let Some((_, raised)) = &self.toast {
+            if raised.elapsed() >= std::time::Duration::from_millis(2500) {
+                self.toast = None;
+            }
+        }
+        if let Some(msg) = pending_toast {
+            self.show_toast(msg);
+        }
     }
 
     /// Block C: pre-extract UI state so closures don't fight &mut self.
@@ -1849,7 +1947,16 @@ let window = event_loop.create_window(
             let n = self.nav.lock();
             (n.current_index(), n.count())
         };
-        let current_path = self.nav.lock().current().map(|i| i.path.clone());
+        // What is actually on screen, not what navigation is aiming at. While
+        // a decode is in flight — or after one failed — the viewer still shows
+        // the previous image, so the status bar named a file the user was not
+        // looking at. Falls back to the nav target before the first decode.
+        let current_path = self
+            .coordinator
+            .as_ref()
+            .map(|c| c.displayed_path())
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| self.nav.lock().current().map(|i| i.path.clone()));
         let current_size = self.viewer.as_ref()
             .and_then(|v| v.lock().current_gpu.as_ref().map(|img| (img.width, img.height)));
         let zoom_pct = self.viewer.as_ref()
@@ -1894,6 +2001,10 @@ let window = event_loop.create_window(
         let pal = self.pal();
         let dt = state.dt;
         let ppp = state.ppp;
+        // Snapshot the toast text before `self.egui_state` is mutably borrowed
+        // below (the borrow lasts to the end of SCOPE 1, so `self.toast` can't
+        // be read there). Expiry happens in `tick_pre_frame`.
+        let toast_text = self.toast.as_ref().map(|(m, _)| m.clone());
 
         // Declared outside SCOPE 1 because the fullscreen-chrome
         // countdown in SCOPE 2 reads it. `Option<Rect>` is Copy.
@@ -2266,7 +2377,6 @@ let window = event_loop.create_window(
             // top of both the image and the surrounding chrome.
             let screen = egui_state.ctx.input(|i| i.screen_rect);
             let popup_w = 360.0_f32.min(screen.width() - 16.0);
-            let popup_h = 360.0_f32;
             // Anchor the popup to the "?" button: right-aligned to the
             // button's right edge, appearing directly below it. Falls back
             // to a centered-ish top position if the button hasn't been drawn.
@@ -2306,7 +2416,9 @@ let window = event_loop.create_window(
                     }),
             )
             .fixed_pos(anchor_pos)
-            .fixed_size(egui::vec2(popup_w, popup_h))
+            // Height is left to the content: a fixed 360px clipped the
+            // last rows once the list grew past 14 entries.
+            .default_width(popup_w)
             .pivot(egui::Align2::RIGHT_TOP)
             .resizable(false)
             .collapsible(false)
@@ -2335,13 +2447,17 @@ let window = event_loop.create_window(
                         }
                         shortcut!("← → ↑ ↓", "Previous / Next image");
                         shortcut!("Ctrl + ←→↑↓", "Page through thumbnails");
-                        shortcut!("Home / End", "First / Last image");
                         shortcut!("PgUp / PgDn", "Cycle related folders");
-                        shortcut!("Wheel", "Zoom (50%–500%)");
+                        shortcut!("Home / End", "First / Last image");
+                        // MIN_ZOOM is 0.05, not 0.5 — the old text was wrong.
+                        shortcut!("Wheel", "Zoom (5%–500%)");
                         shortcut!("Drag", "Pan image");
+                        shortcut!("Double click", "Fit ↔ 100%");
                         shortcut!("F / Ctrl + 0", "Fit image to window");
                         shortcut!("Ctrl + + / −", "Zoom in / out");
+                        shortcut!("Ctrl + R", "Rotate 90°");
                         shortcut!("Ctrl + F", "Fullscreen");
+                        shortcut!("Ctrl + O", "Open folder");
                         shortcut!("Ctrl + W", "Set as wallpaper");
                         shortcut!("Ctrl + E", "Open in Explorer");
                         shortcut!("Ctrl + D", "Toggle favorite");
@@ -2484,13 +2600,16 @@ let window = event_loop.create_window(
                     pal.text_secondary,
                 );
                 if let Some(chk) = checked {
-                    ui.painter().text(
-                        egui::pos2(rect.right() - 8.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        if chk { "✓" } else { "" },
-                        egui::FontId::proportional(12.5),
-                        if chk { pal.toggle_on } else { pal.text_tertiary },
-                    );
+                    if chk {
+                        // Vector checkmark: the UI font has no U+2713, so the
+                        // "enabled" state was previously an invisible blank.
+                        let side = 14.0;
+                        let cr = egui::Rect::from_center_size(
+                            egui::pos2(rect.right() - 8.0 - side * 0.5, rect.center().y),
+                            egui::vec2(side, side),
+                        );
+                        crate::icons::check(ui.painter(), cr, pal.toggle_on);
+                    }
                 }
                 (resp.clicked(), rect)
             };
@@ -2832,7 +2951,39 @@ let window = event_loop.create_window(
         // it widens the drawer for long rows and shrinks back to
         // `drawer_user_width` when they collapse (mirroring the classic
         // tree's `PanelWidth.content_min`). The base never grows on its own.
-        self.drawer_content_min = drawer_content_w.get();        // ----- egui → wgpu -----
+        self.drawer_content_min = drawer_content_w.get();
+
+        // Transient status toast, drawn last so it sits above every panel.
+        // Anchored just above the status bar, horizontally centred.
+        if let Some(msg) = toast_text {
+            let screen = egui_state.ctx.input(|i| i.screen_rect());
+            let font = egui::FontId::proportional(12.5);
+            let galley = egui_state
+                .ctx
+                .fonts(|f| f.layout_no_wrap(msg.clone(), font.clone(), egui::Color32::WHITE));
+            let pad = egui::vec2(14.0, 8.0);
+            let size = galley.size() + pad * 2.0;
+            let pos = egui::pos2(
+                screen.center().x - size.x * 0.5,
+                screen.bottom() - STATUS_BAR_HEIGHT as f32 - size.y - 12.0,
+            );
+            egui::Area::new(egui::Id::new("status_toast"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos)
+                .show(&egui_state.ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect,
+                        8.0,
+                        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 200),
+                    );
+                    ui.painter()
+                        .rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, pal.card_stroke));
+                    ui.painter()
+                        .galley(rect.min + pad, galley, egui::Color32::WHITE);
+                });
+        }
+        // ----- egui → wgpu -----
         let full_output = egui_state.ctx.end_pass();
         let textures_delta = full_output.textures_delta;
         let paint_jobs = egui_state.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
@@ -2908,9 +3059,25 @@ let window = event_loop.create_window(
 
         let Some(pending) = self._pending_egui_output.take() else { return Ok(()) };
         let PendingEguiOutput { textures_delta, paint_jobs, screen_descriptor } = pending;
+        let mut textures_delta = textures_delta;
 
-        let surface_texture = wgpu_state.surface.get_current_texture()?;
+        let surface_texture = match wgpu_state.surface.get_current_texture() {
+            Ok(t) => t,
+            Err(e) => {
+                // Keep this frame's texture uploads; see `deferred_texture_sets`.
+                self.deferred_texture_sets.extend(textures_delta.set);
+                return Err(anyhow::anyhow!("surface unavailable: {e:?}"));
+            }
+        };
         let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Upload any texture that an earlier frame could not: egui only sends
+        // each `set` delta once, so these must not be lost.
+        if !self.deferred_texture_sets.is_empty() {
+            let mut merged = std::mem::take(&mut self.deferred_texture_sets);
+            merged.append(&mut textures_delta.set);
+            textures_delta.set = merged;
+        }
 
         // Apply egui texture deltas.
         for (id, delta) in &textures_delta.set {
@@ -3076,6 +3243,62 @@ let window = event_loop.create_window(
     /// Left-aligning the buttons + right-aligning the info is
     /// simpler, looks more deliberate, and matches the user's
     /// request to skip the fragile centering logic.
+    /// A flat button with genuine hover feedback.
+    ///
+    /// egui's `Button` with an explicit `.fill()` overrides its own hover
+    /// effect (documented on `Button::fill`: "this will override any on-hover
+    /// effects"), so every title-bar and status-bar button had no hover state —
+    /// only a 1px growth and a cursor change, inconsistent with the icon
+    /// buttons, menu rows and tree rows, which all use `hover_fill`. These are
+    /// painted directly: allocate the rect, read the interaction state, fill.
+    fn lin_button(ui: &mut egui::Ui, pal: &Palette, label: &str, accent: bool) -> egui::Response {
+        let font = egui::FontId::proportional(13.0);
+        let measure = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE);
+        let size = egui::vec2(measure.size().x + 24.0, 30.0);
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+        // `hover_fill` is DIMMER than `button_fill` (alpha 16 vs 18 on dark),
+        // so using it here made the hover state visually identical to rest —
+        // the buttons looked dead. `button_hover` (30) is the ramp that reads
+        // as "lit up"; the pressed state pushes further with an accent tint.
+        let (fill, text, stroke) = if accent {
+            (pal.accent, egui::Color32::WHITE, pal.accent)
+        } else if resp.is_pointer_button_down_on() {
+            (pal.button_hover, pal.text_primary, pal.accent)
+        } else if resp.hovered() {
+            (pal.button_hover, pal.text_primary, pal.card_stroke)
+        } else {
+            (pal.button_fill, pal.text_secondary, pal.card_stroke)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 6.0, fill);
+        painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, stroke));
+        let galley = painter.layout_no_wrap(label.to_owned(), font, text);
+        painter.galley(rect.center() - galley.size() * 0.5, galley, text);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// 30×30 icon button with the same chrome and hover feedback as
+    /// [`Self::lin_button`]. The glyph is a vector path from `icons`.
+    fn lin_icon_button(
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        glyph: fn(&egui::Painter, egui::Rect, egui::Color32),
+    ) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+        let painter = ui.painter();
+        let down = resp.is_pointer_button_down_on();
+        let hot = resp.hovered();
+        let fill = if hot || down { pal.button_hover } else { pal.button_fill };
+        let stroke = if down { pal.accent } else { pal.card_stroke };
+        painter.rect_filled(rect, 6.0, fill);
+        painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, stroke));
+        let ink = if hot || down { pal.text_primary } else { pal.text_secondary };
+        glyph(painter, rect, ink);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
     // Fullscreen flag: true when running as the immersive top bar.
     #[allow(clippy::too_many_arguments)]
     fn draw_fullscreen_bar(
@@ -3102,30 +3325,12 @@ let window = event_loop.create_window(
         let level = ChromeLayoutLevel::from_bar_width(bar.width());
         // Accent-filled buttons always use white text (both themes).
         let nav_btn = |ui: &mut egui::Ui, label: &str| -> bool {
-            ui.add(
-                egui::Button::new(
-                    egui::RichText::new(label).size(13.0).strong().color(egui::Color32::WHITE),
-                )
-                .fill(pal.accent)
-                .stroke(egui::Stroke::new(1.0_f32, pal.accent))
-                .min_size(egui::vec2(0.0, 30.0))
-                .rounding(6.0),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+            Self::lin_button(ui, pal, label, true).clicked()
         };
         // Neutral buttons: theme fill + subtle stroke so they read
         // on both dark and light backgrounds.
         let neutral_btn = |ui: &mut egui::Ui, label: &str| -> bool {
-            ui.add(
-                egui::Button::new(egui::RichText::new(label).size(13.0).strong())
-                    .fill(pal.button_fill)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.card_stroke))
-                    .min_size(egui::vec2(0.0, 30.0))
-                    .rounding(6.0),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+            Self::lin_button(ui, pal, label, false).clicked()
         };
 
         // LEFT GROUP: navigation + view controls. Phase 9 fix: build
@@ -3160,18 +3365,52 @@ let window = event_loop.create_window(
             }
         }
         left_row.add_space(8.0);
-        left_row.add(egui::Separator::default().vertical().spacing(8.0));
+        // Hand-painted divider: `set_visuals` makes
+        // `widgets.noninteractive.bg_stroke` transparent, and egui's
+        // `Separator` is drawn with exactly that stroke — so the built-in
+        // separator rendered as nothing at all.
+        {
+            let (r, _) = left_row.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+            left_row.painter().rect_filled(r, 0.0, pal.separator);
+        }
         left_row.add_space(8.0);
         if neutral_btn(&mut left_row, "Fit") { actions.push(UiAction::FitOrOriginal); }
         left_row.add_space(4.0);
-        let slide_glyph = if slide_show_running { "⏸" } else { "⏵" };
-        if neutral_btn(&mut left_row, slide_glyph) { actions.push(UiAction::ToggleSlideShow); }
+        // Vector glyphs, not Unicode: the UI font has no ⏵ / ⏸ / ↻ / ⛶.
+        let slide_glyph: fn(&egui::Painter, egui::Rect, egui::Color32) = if slide_show_running {
+            crate::icons::pause
+        } else {
+            crate::icons::play
+        };
+        if Self::lin_icon_button(&mut left_row, &pal, slide_glyph)
+            .on_hover_text(if slide_show_running { "Pause slide show" } else { "Start slide show" })
+            .clicked()
+        {
+            actions.push(UiAction::ToggleSlideShow);
+        }
         left_row.add_space(4.0);
-        if neutral_btn(&mut left_row, "↻") { actions.push(UiAction::RotateImage(1)); }
+        if Self::lin_icon_button(&mut left_row, &pal, crate::icons::rotate)
+            .on_hover_text("Rotate 90° (Ctrl+R)")
+            .clicked()
+        {
+            actions.push(UiAction::RotateImage(1));
+        }
         left_row.add_space(8.0);
-        left_row.add(egui::Separator::default().vertical().spacing(8.0));
+        // Hand-painted divider: `set_visuals` makes
+        // `widgets.noninteractive.bg_stroke` transparent, and egui's
+        // `Separator` is drawn with exactly that stroke — so the built-in
+        // separator rendered as nothing at all.
+        {
+            let (r, _) = left_row.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+            left_row.painter().rect_filled(r, 0.0, pal.separator);
+        }
         left_row.add_space(8.0);
-        if neutral_btn(&mut left_row, "⛶") { actions.push(UiAction::ToggleFullscreen); }
+        if Self::lin_icon_button(&mut left_row, &pal, crate::icons::fullscreen)
+            .on_hover_text("Fullscreen (Ctrl+F)")
+            .clicked()
+        {
+            actions.push(UiAction::ToggleFullscreen);
+        }
 
         // RIGHT GROUP: filename (when there's a current image) OR
         // zoom% · resolution. Right-aligned, fixed at the right
@@ -3185,7 +3424,15 @@ let window = event_loop.create_window(
         // each other). Now the width is per-level (420/360/280/220),
         // with the smaller values reclaiming space for the left group
         // when the window is squeezed.
-        let right_w = level.right_group_max_w();
+        // The right group is anchored to the right edge, but its width must
+        // also respect where the left group actually ended — the per-level
+        // budget alone was measured against an older button width and let the
+        // two groups overlap (the filename text ran underneath the icon
+        // buttons on a narrow bar).
+        let left_end = left_row.min_rect().right();
+        let right_w = level
+            .right_group_max_w()
+            .min((bar.right() - 14.0 - left_end - 12.0).max(0.0));
         let right_rect = egui::Rect::from_min_max(
             egui::pos2(bar.right() - right_w, bar.top()),
             egui::pos2(bar.right() - 14.0, bar.bottom()),
@@ -3196,6 +3443,19 @@ let window = event_loop.create_window(
                 .id_salt("fs-bar-right")
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
+        // Reserve the stable, short label first so the filename can never
+        // squeeze it out (see the block comment above the layout choice).
+        if let Some((w, h)) = current_size {
+            let text = match level {
+                ChromeLayoutLevel::Minimum => format!("{:.0}%", zoom_pct),
+                _ => format!("{:.0}%  ·  {}x{}", zoom_pct, w, h),
+            };
+            right.label(
+                egui::RichText::new(text)
+                    .size(12.5)
+                    .color(pal.text_tertiary),
+            );
+        }
         if let Some(p) = current_path {
             // Phase D: filename demotes through three stages as the bar
             // squeezes. The intent is to never let the text land behind
@@ -3217,7 +3477,8 @@ let window = event_loop.create_window(
                 ChromeLayoutLevel::Compact => strip_ext(&name),
                 ChromeLayoutLevel::Tiny | ChromeLayoutLevel::Minimum => String::new(),
             };
-            if level <= ChromeLayoutLevel::Compact {
+            if level <= ChromeLayoutLevel::Compact && !display_name.is_empty() {
+                // Truncates against whatever the zoom label left behind.
                 right.add(
                     egui::Label::new(
                         egui::RichText::new(&display_name)
@@ -3229,23 +3490,6 @@ let window = event_loop.create_window(
                 );
                 right.add_space(12.0);
             }
-        }
-        if let Some((w, h)) = current_size {
-            // Phase C: at Minimum drop the resolution — "3024x4032"
-            // is ~70px of low-information text. Zoom% alone still
-            // tells the user their scale; full resolution is
-            // available in the right-click "Properties" entry.
-            // Phase D: kept this behaviour (Compact + Tiny still show
-            // WxH; only Minimum drops it).
-            let text = match level {
-                ChromeLayoutLevel::Minimum => format!("{:.0}%", zoom_pct),
-                _ => format!("{:.0}%  ·  {}x{}", zoom_pct, w, h),
-            };
-            right.label(
-                egui::RichText::new(text)
-                    .size(12.5)
-                    .color(pal.text_tertiary),
-            );
         }
     }
 
@@ -3398,6 +3642,9 @@ let window = event_loop.create_window(
                         ui.painter().rect_filled(srect, 4.0, pal.hover_fill);
                     }
                     SETTINGS_ANCHOR.with(|c| c.set(srect));
+                    let sresp = sresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Settings");
                     if sresp.clicked() {
                         actions.push(UiAction::ToggleSettings);
                     }
@@ -3433,6 +3680,9 @@ let window = event_loop.create_window(
                         6.0,
                         pal.panel_bg,
                     );
+                    let tresp = tresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Toggle light / dark theme");
                     if tresp.clicked() {
                         actions.push(UiAction::ToggleTheme);
                     }
@@ -3460,6 +3710,9 @@ let window = event_loop.create_window(
                 // screen even though the button the user clicked is
                 // at the top.
                 HELP_ANCHOR.with(|c| c.set(hrect));
+                let hresp = hresp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Keyboard shortcuts (Ctrl+/)");
                 if hresp.clicked() {
                     actions.push(UiAction::ToggleShortcutHelp);
                 }
@@ -3795,14 +4048,18 @@ let window = event_loop.create_window(
                     // 菜单只显示 1 帧即消失。现在字段只在用户选中菜单项或
                     // 点击外部时由 popup 绘制块显式清除。
                     let mut max_w: f32 = 0.0;
+                    let row_budget = std::cell::Cell::new(0usize);
                     // IMPORTANT: `tree.state` lock is NOT held here — the final
                     // `draw_tree_node` call may lock it briefly. This block is
                     // the recursion; the outer guard is already dropped.
                     for (root_idx, root) in roots.iter_mut().enumerate() {
+                        if row_budget.get() >= 2000 {
+                            break;
+                        }
                         max_w = max_w.max(Self::draw_tree_node(
                             ui, tree, root, 0, &current_folder, &mut expanded, actions, root_idx,
                             &reveal, &mut revealed_node, pending_ctx,
-                            &mut recent_scroll, &pal,
+                            &mut recent_scroll, &pal, &row_budget,
                         ));
                     }
                     // Re-lock to restore the taken state for the next frame.
@@ -3848,50 +4105,65 @@ let window = event_loop.create_window(
     }
 
     /// Build a middle-ellipsised copy of `full` that fits within
-    /// `available_px` in the given font. Keeps the head and tail of
-    /// the name (so file extensions, drive letters, and project
-    /// prefixes all stay visible) and inserts a single `…` in the
-    /// middle. Used as the static fallback when the row's text is
-    /// wider than its allotted slot.
+    /// `available_px` in the given font. Keeps the head and tail of the name
+    /// (so file extensions, drive letters, and project prefixes all stay
+    /// visible) and inserts a single `…` in the middle.
     ///
-    /// The char-width estimate is conservative for a 13 px proportional
-    /// font (mostly Latin / punctuation, ~7.5 px/char); for CJK or emoji
-    /// paths it may under-estimate and the resulting string could still
-    /// overflow by a pixel or three — that's clipped harmlessly by the
-    /// caller's `with_clip_rect`. We deliberately don't loop / refine
-    /// because a tight loop here would show up in profiles on big trees
-    /// and a sub-pixel overflow is invisible at typical DPI.
-    fn middle_ellipsise(full: &str, available_px: f32, font: &egui::FontId) -> String {
+    /// Widths come from the font's real glyph advances. The previous version
+    /// estimated 7.5–9.5 px per character, which is about right for Latin but
+    /// roughly half of a CJK glyph at the same size — so Chinese folder names
+    /// produced an ellipsised string ~1.6x too wide and the tail was
+    /// hard-clipped by the row's clip rect instead of being shown.
+    fn middle_ellipsise(ui: &egui::Ui, full: &str, available_px: f32, font: &egui::FontId) -> String {
         if full.is_empty() {
             return String::new();
         }
-        let char_w = match font.size {
-            s if s <= 13.0 => 7.5_f32,
-            s if s <= 15.0 => 8.5,
-            _ => 9.5,
-        };
-        // Reserve room for the `…` (~char_w) so the result actually fits.
-        let budget = (available_px - char_w).max(0.0);
-        let total_chars = full.chars().count();
-        let max_chars = ((budget / char_w).floor() as usize).max(2);
-        if max_chars >= total_chars {
+        let (widths, ell_w, total) = ui.fonts(|f| {
+            let widths: Vec<f32> = full.chars().map(|c| f.glyph_width(font, c)).collect();
+            let ell = f.glyph_width(font, '…');
+            let total: f32 = widths.iter().sum();
+            (widths, ell, total)
+        });
+        if total <= available_px {
             return full.to_owned();
         }
-        // Split budget ~50/50 between head and tail; floor both ends so
-        // we never drop a char to gain nothing.
-        let half = (max_chars / 2).max(1);
-        let head_count = half;
-        let tail_count = max_chars - head_count;
-        let head: String = full.chars().take(head_count).collect();
-        let tail: String = full
+        // Reserve room for the ellipsis so the result actually fits.
+        let budget = (available_px - ell_w).max(0.0);
+        let n = widths.len();
+        if n <= 2 {
+            return full.to_owned();
+        }
+        // Grow head and tail alternately, whichever side is currently shorter
+        // in character count, and stop as soon as the next glyph won't fit.
+        let mut head = 0usize;
+        let mut tail = 0usize;
+        let mut used = 0.0f32;
+        while head + tail < n {
+            let take_head = head <= tail;
+            let w = if take_head { widths[head] } else { widths[n - 1 - tail] };
+            if used + w > budget {
+                break;
+            }
+            used += w;
+            if take_head {
+                head += 1;
+            } else {
+                tail += 1;
+            }
+        }
+        if head + tail == 0 {
+            return "…".to_owned();
+        }
+        let head_str: String = full.chars().take(head).collect();
+        let tail_str: String = full
             .chars()
             .rev()
-            .take(tail_count)
+            .take(tail)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
-        format!("{head}…{tail}")
+        format!("{head_str}…{tail_str}")
     }
 
     /// Render the row's name text with clip + hover-scroll.
@@ -3954,7 +4226,7 @@ let window = event_loop.create_window(
         // head (drive letter, project prefix) and the tail (file
         // extension, suffix) visible — strictly more informative than
         // a tail-only ellipsis for paths.
-        let static_text = Self::middle_ellipsise(display, available, &font);
+        let static_text = Self::middle_ellipsise(ui, display, available, &font);
         // Clip anything past the row's right edge so the static and
         // scrolled states can never bleed into the next row / scrollbar.
         let clip_rect = egui::Rect::from_min_max(
@@ -4036,7 +4308,34 @@ let window = event_loop.create_window(
         pending: &mut Option<TreeCtxIntent>,
         recent_scroll: &mut Option<PathBuf>,
         pal: &Palette,
+        // Rows drawn so far this frame across the whole tree. Each row is
+        // ~170 vertices, and wgpu rejects a vertex buffer larger than
+        // `Limits::default().max_buffer_size` (256 MiB ≈ 13.4M vertices) —
+        // a fatal validation error. 2000 rows is ~340k vertices, an order of
+        // magnitude below that ceiling, while still far more than any viewport
+        // can show at once.
+        row_budget: &std::cell::Cell<usize>,
     ) -> f32 {
+        const MAX_TREE_DEPTH: usize = 64;
+        const MAX_TREE_ROWS_PER_FRAME: usize = 2000;
+        // A path can be arbitrarily deep (long-path prefixes allow 32k chars),
+        // and `FileTree::reveal` expands every ancestor — so the recursion below
+        // would walk the whole chain. draw_tree_node is a large function with
+        // many egui locals; a Windows main thread has a 1 MiB stack, so a deep
+        // enough chain overflows it (STATUS_STACK_OVERFLOW kills the process
+        // outright, no panic message).
+        if depth > MAX_TREE_DEPTH {
+            ui.label(
+                egui::RichText::new("… (path too deep)")
+                    .size(11.0)
+                    .color(pal.text_dim),
+            );
+            return 0.0;
+        }
+        if row_budget.get() >= MAX_TREE_ROWS_PER_FRAME {
+            return 0.0;
+        }
+        row_budget.set(row_budget.get() + 1);
         // Nodes are created with `children: Some(vec![])`, so emptiness —
         // not `None` — is the "not loaded yet" signal. `loading` marks
         // "already walked, empty result" so we don't re-query every frame.
@@ -4068,19 +4367,12 @@ let window = event_loop.create_window(
         } else {
             pal.text_secondary
         };
-        // Cache the un-clipped text width on the node for debugging /
-// trace. This used to drive the panel's content-driven minimum
-// (`max_w`); now the row's text is clipped at `TREE_MIN_NAME_PX` +
-// indent + chevron instead, so a long folder name can't force the
-// panel wider. We still compute and store it as a diagnostic.
-        if node.text_w <= 0.0 {
-            let galley = ui.painter().layout_no_wrap(
-                display.clone(),
-                egui::FontId::proportional(13.0),
-                text_color,
-            );
-            node.text_w = galley.size().x;
-        }
+        // Text width is measured (once, cached) by `render_tree_row_name`
+        // using the font it actually draws with — 14px, or 15px when
+        // selected. Pre-measuring here at 13px made the cached width ~7%
+        // narrow (15% for a selected row), so `render_tree_row_name`'s overflow
+        // branch never fired and such names were hard-clipped mid-glyph
+        // instead of being ellipsised.
         let row_w = depth as f32 * 14.0 + 24.0 + TREE_MIN_NAME_PX;
         let mut max_w = row_w;
 
@@ -4120,9 +4412,10 @@ let window = event_loop.create_window(
             } else if resp.hovered() {
                 ui.painter().rect_filled(rect, 6.0, pal.hover_fill);
             }
-            // Faint grain over the whole card breaks up the flat fill so it
-            // reads as a surface rather than a solid block (Linear's Grain).
-            crate::effects::paint_grain(ui.painter(), rect, 4);
+            // Grain removed: it generated ~150 quads (~630 vertices) per row
+            // per frame — 78% of a tree row's vertex cost — for an effect at
+            // alpha 3/255 that is invisible on both themes, and its seed was
+            // derived from the row's y so it shimmered while scrolling.
             // Long names are clipped at the right edge with an inline `…`;
             // hover scrolls the full name left without widening the panel.
             Self::render_tree_row_name(
@@ -4217,7 +4510,7 @@ let window = event_loop.create_window(
             } else if row_resp.hovered() {
                 ui.painter().rect_filled(row_rect, 6.0, pal.hover_fill);
             }
-            crate::effects::paint_grain(ui.painter(), row_rect, 3);
+            // Grain removed — see the leaf-row branch above for why.
             // Disclosure triangle (rotates on open).
             let tri_c = egui::pos2(row_rect.left() + indent + 7.0, row_rect.center().y);
             if is_open {
@@ -4264,7 +4557,9 @@ let window = event_loop.create_window(
                 node,
                 row_resp.hovered(),
             );
-            let row_resp = row_resp.on_hover_text(display.clone());
+            let row_resp = row_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(display.clone());
             // Capture this row for the pending-expand scroll decision.
             if tree.state.lock().pending_expand_scroll.as_ref().is_some_and(|p| p == &path_clone) {
                 tree.state.lock().pending_expand_rect = Some(row_rect);
@@ -4311,9 +4606,12 @@ let window = event_loop.create_window(
             if is_open {
                 if let Some(children) = node.children.as_mut() {
                     for child in children.iter_mut() {
+                        if row_budget.get() >= MAX_TREE_ROWS_PER_FRAME {
+                            break;
+                        }
                         let w = Self::draw_tree_node(
                             ui, tree, child, depth + 1, current_folder, expanded, actions, root_idx,
-                            reveal, revealed, pending, recent_scroll, pal,
+                            reveal, revealed, pending, recent_scroll, pal, row_budget,
                         );
                         max_w = max_w.max(w);
                     }
@@ -4441,10 +4739,49 @@ let window = event_loop.create_window(
                     }
 
                     let n = nav_items.len();
-                    let mut i = 0usize;
-                    let mut resp_rects: Vec<egui::Rect> = Vec::with_capacity(n);
-                    while i < n {
+                    let rows_total = (n + cols - 1) / cols;
+                    // Row pitch: use the height measured on a previous frame
+                    // when available, else the estimate. Without a virtualised
+                    // layout this only has to be good enough to place the
+                    // spacers; it is corrected after the first drawn row.
+                    let est_pitch = row_full_h + 8.0;
+                    let cached_pitch = THUMB_ROW_PITCH.with(|c| c.get());
+                    let row_pitch = if cached_pitch > 1.0 { cached_pitch } else { est_pitch };
+
+                    // Which rows intersect the visible rect. `+1` on the far
+                    // edge covers a partially-visible last row.
+                    let scroll_top = ui.clip_rect().top() - content_top;
+                    let mut vis_lo = ((scroll_top / row_pitch).floor().max(0.0) as usize)
+                        .min(rows_total);
+                    let mut vis_hi = (((scroll_top + ui.clip_rect().height()) / row_pitch)
+                        .ceil() as isize + 1)
+                        .max(0) as usize;
+                    vis_hi = vis_hi.min(rows_total).max(vis_lo);
+                    // The selected card must be laid out for the
+                    // scroll-to-selected below to find it. When it is outside
+                    // the current window, REPLACE the window with one around
+                    // it — extending the range instead would lay out every row
+                    // in between, which is exactly the O(n) draw this
+                    // virtualisation exists to avoid (10k images, jump to the
+                    // last one). The following frame reads back the new scroll
+                    // offset and resumes the normal window.
+                    if force_scroll && rows_total > 0 {
+                        let sel_row = (cur_idx / cols).min(rows_total - 1);
+                        if sel_row < vis_lo || sel_row >= vis_hi {
+                            vis_lo = sel_row.saturating_sub(1);
+                            vis_hi = (sel_row + 2).min(rows_total);
+                        }
+                    }
+
+                    // Rows above the viewport are reserved, not drawn.
+                    ui.add_space(vis_lo as f32 * row_pitch);
+                    for row in vis_lo..vis_hi {
+                        let i = row * cols;
                         let row_count = (n - i).min(cols);
+                        // Current layout cursor, NOT `min_rect().top()` —
+                        // the latter is the top of all content drawn so far, so
+                        // it would make the measured pitch grow without bound.
+                        let row_top = ui.next_widget_position().y;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for col in 0..row_count {
@@ -4518,6 +4855,27 @@ let window = event_loop.create_window(
                                                 ),
                                                 egui::Color32::WHITE,
                                             );
+                                        } else if texture_cache.thumb_failed(&path) {
+                                            // Permanently undecodable: show a
+                                            // struck-through circle so it reads
+                                            // as "this file is bad", not "still
+                                            // loading". Drawn as paths rather
+                                            // than a glyph — the UI font has no
+                                            // reliable warning symbol.
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                6.0,
+                                                pal.thumb_placeholder,
+                                            );
+                                            let c = rect.center();
+                                            let r = (card_w * 0.16).clamp(8.0, 18.0);
+                                            let stroke = egui::Stroke::new(1.5_f32, pal.text_dim);
+                                            ui.painter().circle_stroke(c, r, stroke);
+                                            let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                                            ui.painter().line_segment(
+                                                [c + egui::vec2(-d, -d), c + egui::vec2(d, d)],
+                                                stroke,
+                                            );
                                         } else {
                                             ui.painter().rect_filled(
                                                 rect,
@@ -4547,8 +4905,10 @@ let window = event_loop.create_window(
                                             .truncate(),
                                         );
                                     });
-                                }).response.interact(egui::Sense::click());
-                                resp_rects.push(resp.rect);
+                                })
+                                .response
+                                .interact(egui::Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if is_selected && force_scroll {
                                     ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
                                 }
@@ -4557,13 +4917,21 @@ let window = event_loop.create_window(
                                 }
                             }
                         });
-                        i += row_count;
                         // Inter-row spacing: small fixed gap so the rows
                         // don't run into each other and the label has room.
                         ui.add_space(8.0);
+                        // Measure the row we just laid out so the next frame's
+                        // spacer is exact instead of accumulating the estimate's
+                        // error over thousands of rows.
+                        let drawn = ui.next_widget_position().y - row_top;
+                        if drawn > 1.0 && (drawn - row_pitch).abs() > 0.5 {
+                            THUMB_ROW_PITCH.with(|c| c.set(drawn));
+                        }
                     }
-                    // `i0`/`i1` are still useful as a sentinel — they bound
-                    // the visible+decoded range. Mark them used here.
+                    // Rows below the viewport are reserved, not drawn.
+                    ui.add_space((rows_total.saturating_sub(vis_hi)) as f32 * row_pitch);
+                    // `i0`/`i1`/`first_row`/`last_row` bound the decode-prefetch
+                    // range, which is deliberately wider than the drawn range.
                     let _ = (i0, i1, first_row, last_row);
                 });
                 // Read back the ScrollArea's ACTUAL offset (egui clamps it
@@ -4830,6 +5198,11 @@ let window = event_loop.create_window(
             }
             UiAction::FolderChosen(p, root) => {
                 ACTIVE_ROOT.store(root, std::sync::atomic::Ordering::Relaxed);
+                self.cycle_scope = match root {
+                    0 => CycleScope::Favorites,
+                    1 => CycleScope::Recent,
+                    _ => CycleScope::Directory,
+                };
                 self.navigate_to_folder(p);
             }
             UiAction::ToggleShortcutHelp => {
@@ -4841,18 +5214,25 @@ let window = event_loop.create_window(
                 // `navigate_to_folder` that keeps Recent useful. The toggle
                 // from the image context menu flips the current image's
                 // parent folder in/out of favorites.
-                if let Some(current) = self.nav.lock().current() {
-                    if let Some(parent) = current.path.parent().map(|p| p.to_path_buf()) {
-                        if Self::folder_has_images(&parent) {
-                            self.settings.toggle_favorite_folder(parent);
-                            self.file_tree
-                                .refresh_favorites(&self.settings.favorite_folders());
-                        } else {
-                            tracing::debug!(
-                                "ToggleFavorite skipped: {} has no images",
-                                parent.display()
-                            );
-                        }
+                // Copy the parent out first so the nav lock is released before
+                // the settings write / toast (the borrow must not straddle a
+                // `&mut self` call).
+                let parent = self
+                    .nav
+                    .lock()
+                    .current()
+                    .and_then(|c| c.path.parent().map(|p| p.to_path_buf()));
+                if let Some(parent) = parent {
+                    if Self::folder_has_images(&parent) {
+                        self.settings.toggle_favorite_folder(parent);
+                        self.file_tree
+                            .refresh_favorites(&self.settings.favorite_folders());
+                    } else {
+                        tracing::debug!(
+                            "ToggleFavorite skipped: {} has no images",
+                            parent.display()
+                        );
+                        self.show_toast("That folder has no images to favourite");
                     }
                 }
             }
@@ -4868,6 +5248,7 @@ let window = event_loop.create_window(
                         "AddFavorite skipped: {} has no images",
                         p.display()
                     );
+                    self.show_toast("That folder has no images to favourite");
                 }
             }
             UiAction::RemoveFavorite(p) => {
@@ -4882,6 +5263,7 @@ let window = event_loop.create_window(
                 self.reveal_in_explorer(&p);
             }
             UiAction::BrowseFolder(p) => {
+                self.cycle_scope = CycleScope::Directory;
                 self.navigate_to_folder(p);
             }
             UiAction::RevealInTree(p) => {
@@ -4902,6 +5284,7 @@ let window = event_loop.create_window(
                 // now reachable, so Ctrl+↑/↓ cycles siblings in the
                 // parent folder of the revealed image directory.
                 ACTIVE_ROOT.store(2, std::sync::atomic::Ordering::Relaxed);
+                self.cycle_scope = CycleScope::Directory;
                 self.navigate_to_folder(p);
             }
             UiAction::ExitApp => {
@@ -4933,9 +5316,10 @@ let window = event_loop.create_window(
                 // The D2D child bg follows via render_frame's palette sync.
             }
             UiAction::SetWallpaper => {
-                if let Some(current) = self.nav.lock().current() {
-                    let path = current.path.clone();
+                let path = self.nav.lock().current().map(|i| i.path.clone());
+                if let Some(path) = path {
                     self.set_wallpaper(path);
+                    self.show_toast("Wallpaper updated");
                 }
             }
             UiAction::OpenInExplorer => {
@@ -4949,13 +5333,16 @@ let window = event_loop.create_window(
                 // emits this action (the menu closure can't
                 // call self.copy_text_to_clipboard directly
                 // because of the egui_state borrow).
-                if let Some(current) = self.nav.lock().current() {
-                    self.copy_text_to_clipboard(&current.path.to_string_lossy());
+                let path = self.nav.lock().current().map(|i| i.path.clone());
+                if let Some(path) = path {
+                    self.copy_text_to_clipboard(&path.to_string_lossy());
+                    self.show_toast("Image path copied");
                 }
             }
             UiAction::CopyFolderPath(p) => {
                 self.copy_text_to_clipboard(&p.to_string_lossy());
                 tracing::info!("copied folder path to clipboard: {}", p.display());
+                self.show_toast("Folder path copied");
             }
             UiAction::Print => {
                 if let Some(current) = self.nav.lock().current() {
@@ -5041,6 +5428,10 @@ let window = event_loop.create_window(
             .pick_folder()
         else { return; };
 
+        // Picking a folder from the dialog is a directory navigation, so
+        // PageUp/PageDown must cycle that directory's siblings — not whatever
+        // list the user happened to click in earlier.
+        self.cycle_scope = CycleScope::Directory;
         self.stop_slide_show();
         if let Err(e) = self.nav.lock().navigate_folder(path.clone()) {
             tracing::error!("navigate_folder failed: {:#}", e);
@@ -5351,6 +5742,7 @@ let window = event_loop.create_window(
     /// Handle a file/folder dropped onto the window: an image navigates to
     /// its parent folder and selects that file; a folder navigates into it.
     fn handle_dropped_file(&mut self, path: PathBuf) {
+        self.cycle_scope = CycleScope::Directory;
         if path.is_dir() {
             self.navigate_to_folder(path);
             return;
@@ -5599,6 +5991,11 @@ impl ApplicationHandler for MainWindow {
                             }
                             if let Some(window) = &self.window { window.request_redraw(); }
                         }
+                        KeyCode::KeyO if ctrl_pressed && fresh => {
+                            // Ctrl+O → open folder (the header comment always
+                            // promised this shortcut; it was never wired up).
+                            self.action_open_folder();
+                        }
                         KeyCode::KeyW if ctrl_pressed && fresh => {
                             // Ctrl+W → Set wallpaper
                             self.actions.push(UiAction::SetWallpaper);
@@ -5622,7 +6019,8 @@ impl ApplicationHandler for MainWindow {
                         // Repeat of a one-shot Ctrl shortcut: swallow it so it
                         // neither re-fires nor falls through to egui.
                         KeyCode::KeyF | KeyCode::Digit0 | KeyCode::KeyW | KeyCode::KeyE
-                        | KeyCode::KeyD | KeyCode::Slash | KeyCode::KeyR if ctrl_pressed => {}
+                        | KeyCode::KeyD | KeyCode::Slash | KeyCode::KeyR | KeyCode::KeyO
+                            if ctrl_pressed => {}
                         KeyCode::KeyF => {
                             if let Some(v) = &self.viewer {
                                 v.lock().fit_to_screen();
@@ -5652,7 +6050,7 @@ impl ApplicationHandler for MainWindow {
                             }
                             if let Some(window) = &self.window { window.request_redraw(); }
                         }
-                        KeyCode::Escape => {
+                        KeyCode::Escape if fresh => {
                             // Dismiss the topmost overlay first — Esc with a
                             // context menu / popover open used to quit the app.
                             if self.is_fullscreen {
@@ -5672,6 +6070,10 @@ impl ApplicationHandler for MainWindow {
                                 event_loop.exit();
                             }
                         }
+                        // Auto-repeat of Esc: swallow it. Without this arm a
+                        // held Esc dismissed the overlay and then the repeats
+                        // fell through to `event_loop.exit()`.
+                        KeyCode::Escape => {}
                         _ => consumed = false,
                     }
                     if consumed {
@@ -6335,6 +6737,16 @@ fn init_wgpu_at_size(window: &Window, width: u32, height: u32) -> Result<WgpuSta
         },
         None,
     ))?;
+    // wgpu 22's default uncaptured-error handler is a `panic!`. Under
+    // `panic = "abort"` that means any validation error, OOM, or a transient
+    // `DeviceError::Lost` (driver reset, TDR, sleep/wake, monitor hot-plug)
+    // takes the whole process down with no message. Downgrade it to a log so a
+    // lost device degrades instead of disappearing. Note this cannot catch
+    // panics inside egui-wgpu itself, which is why the texture-delta and
+    // draw-virtualisation fixes below are also required.
+    device.on_uncaptured_error(Box::new(|err| {
+        tracing::error!("wgpu uncaptured error (non-fatal): {err}");
+    }));
     let caps = surface.get_capabilities(&adapter);
     // Prefer an sRGB-encoded format. D2D's swapchain is created with
     // DXGI_FORMAT_B8G8R8A8_UNORM and DXGI_ALPHA_MODE_IGNORE
@@ -6349,14 +6761,17 @@ fn init_wgpu_at_size(window: &Window, width: u32, height: u32) -> Result<WgpuSta
     // the srgb_to_linear conversion on a linear surface.
     let format = caps.formats.iter().copied()
         .find(|f| f.is_srgb())
-        .unwrap_or(caps.formats[0]);
+        .or_else(|| caps.formats.first().copied())
+        .ok_or_else(|| anyhow::anyhow!("surface reports no supported formats"))?;
+    let alpha_mode = caps.alpha_modes.first().copied()
+        .ok_or_else(|| anyhow::anyhow!("surface reports no alpha modes"))?;
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
         width,
         height,
         present_mode: wgpu::PresentMode::Fifo,
-        alpha_mode: caps.alpha_modes[0],
+        alpha_mode,
         view_formats: vec![],
         desired_maximum_frame_latency: 1,
     };

@@ -36,6 +36,11 @@ struct TextureCacheState {
     thumbs: HashMap<PathBuf, ThumbEntry>,
     /// Thumbnails currently in-flight on the decode thread.
     thumbs_pending: HashMap<PathBuf, ()>,
+    /// Files whose thumbnail decode already failed. Without this the panel
+    /// re-requests its visible range every frame, so a corrupt file spawned a
+    /// fresh decode thread on every frame until it hit the in-flight cap.
+    /// The card draws a broken-file glyph for these.
+    thumbs_failed: std::collections::HashSet<PathBuf>,
 }
 
 /// One completed thumbnail decode. `failed` marks a decode that produced
@@ -156,8 +161,16 @@ impl TextureCache {
     /// card and thrashing the machine. The main thread never blocks here —
     /// only the background threads wait on a slot.
     pub fn request_thumb(&self, path: PathBuf) {
-        if self.thumb_in_flight(&path) || self.get_thumb(&path).is_some() {
-            return;
+        // `thumbs_failed` is checked together with the other two so a file
+        // that can never decode stops being requested every frame.
+        {
+            let s = self.state.lock();
+            if s.thumbs_failed.contains(&path)
+                || s.thumbs_pending.contains_key(&path)
+                || s.thumbs.contains_key(&path)
+            {
+                return;
+            }
         }
         // Thread budget: skip rather than spawn. The caller re-requests its
         // visible range every frame, so a skipped thumb is picked up as soon
@@ -170,23 +183,39 @@ impl TextureCache {
         self.inbox.lock().push(rx);
         let slot = self.slot.clone();
         let inflight = self.inflight.clone();
+        let inflight_for_cleanup = inflight.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         let path_for_thread = path.clone();
-        std::thread::spawn(move || {
-            let _guard = InflightGuard(inflight);
-            slot.acquire();
-            let result = decode_thumb_blocking(200, &path_for_thread);
-            slot.release();
-            // Always send — a failure must reach the main thread so it can
-            // clear `thumbs_pending` for this path.
-            let _ = tx.send(result.unwrap_or_else(|| ThumbResult {
-                path: path_for_thread.clone(),
-                rgba: Vec::new(),
-                width: 0,
-                height: 0,
-                failed: true,
-            }));
-        });
+        // `thread::spawn` panics when the OS refuses a new thread (EAGAIN,
+        // handle exhaustion, low commit). Under panic="abort" that kills the
+        // process. `Builder::spawn` returns `io::Result`, and the explicit
+        // smaller stack matters too: 16 threads × 2 MiB of reserved stack is
+        // 32 MiB for a decode that needs almost none of it.
+        let spawned = std::thread::Builder::new()
+            .name("aperture-thumb".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let _guard = InflightGuard(inflight);
+                slot.acquire();
+                let result = decode_thumb_blocking(200, &path_for_thread);
+                slot.release();
+                // Always send — a failure must reach the main thread so it can
+                // clear `thumbs_pending` for this path.
+                let _ = tx.send(result.unwrap_or_else(|| ThumbResult {
+                    path: path_for_thread.clone(),
+                    rgba: Vec::new(),
+                    width: 0,
+                    height: 0,
+                    failed: true,
+                }));
+            });
+        if spawned.is_err() {
+            // The thread never started: undo the bookkeeping by hand, since
+            // the guards that would normally do it live inside the closure.
+            inflight_for_cleanup.fetch_sub(1, Ordering::Relaxed);
+            self.state.lock().thumbs_pending.remove(&path);
+            self.inbox.lock().pop();
+        }
     }
 
     /// Drain completed thumbnail decodes and upload them to egui.
@@ -216,16 +245,25 @@ impl TextureCache {
         let mut added = 0;
         for r in done {
             if r.failed {
-                // Clear the in-flight mark so a later frame can retry (the
-                // request budget keeps a broken file from spawning a thread
-                // per frame).
-                self.state.lock().thumbs_pending.remove(&r.path);
+                // Record the failure instead of clearing the in-flight mark:
+                // the panel re-requests its visible range every frame, so
+                // leaving it retryable would spawn a decode thread per frame
+                // for a file that can never succeed.
+                let mut s = self.state.lock();
+                s.thumbs_pending.remove(&r.path);
+                s.thumbs_failed.insert(r.path);
                 continue;
             }
             self.put_thumb_rgba(ctx, r.path, r.rgba, r.width, r.height);
             added += 1;
         }
         added
+    }
+
+    /// True when this path's thumbnail decode has already failed (the card
+    /// draws a broken-file glyph instead of a loading placeholder).
+    pub fn thumb_failed(&self, path: &Path) -> bool {
+        self.state.lock().thumbs_failed.contains(path)
     }
 
     /// Look up the cached main image (full size) for `path`, or `None` if
@@ -268,11 +306,6 @@ impl TextureCache {
             texture: t.texture.clone(),
             path: t.path.clone(),
         })
-    }
-
-    /// `true` if a thumb decode has been kicked off but not finished.
-    pub fn thumb_in_flight(&self, path: &Path) -> bool {
-        self.state.lock().thumbs_pending.contains_key(path)
     }
 
     /// Mark a thumb as in-flight (call before spawning the decode task).
@@ -355,6 +388,8 @@ impl TextureCache {
         s.main.clear();
         s.thumbs.clear();
         s.thumbs_pending.clear();
+        // Failed marks are per-file, not per-folder, so they survive a folder
+        // change on purpose — a corrupt file stays corrupt.
     }
 
     /// Total thumbs cached (for diagnostics).

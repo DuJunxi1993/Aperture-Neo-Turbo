@@ -48,12 +48,25 @@ impl ThumbCache {
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&config.db_path, flags)?;
+        Self::from_connection(conn, config)
+    }
+
+    /// A cache that lives only in memory — the last-resort fallback when no
+    /// writable location exists. Thumbnails still work for the session; they
+    /// simply aren't reused on the next launch.
+    pub fn in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::from_connection(conn, ThumbCacheConfig::default())
+    }
+
+    fn from_connection(conn: Connection, config: ThumbCacheConfig) -> Result<Self> {
         // Without a busy timeout the very next statement fails with
         // SQLITE_BUSY when a second instance of the app (or an Explorer
         // preview) already holds the DB — and that used to abort startup.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // WAL and the other pragmas are optimizations, not requirements:
-        // a failure here must not stop the app from starting.
+        // a failure here must not stop the app from starting. (An in-memory
+        // DB rejects WAL outright, which is expected and harmless.)
         if let Err(e) = conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;

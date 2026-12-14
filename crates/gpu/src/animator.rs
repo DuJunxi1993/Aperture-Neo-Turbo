@@ -2,8 +2,14 @@
 //!
 //! Tracks a single directional gallery slide (Next / Previous) and its
 //! eased progress in [0, 1]. The viewer uses the progress to place the
-//! incoming and outgoing images; the easing is ease-in-out-cubic so the
-//! slide has zero velocity at both ends (soft pick-up, smooth landing).
+//! incoming and outgoing images.
+//!
+//! The curve is ease-in-out-cubic: velocity is zero at both ends, so the
+//! motion picks up after a short beat and lands softly. (An ease-out variant —
+//! peak velocity at t=0 — was tried and rejected: because both curves have the
+//! same peak velocity, it did not make repeated arrow presses feel faster, it
+//! only made consecutive slides look disjointed, each one starting at full
+//! speed with no settle before the next began.)
 
 #[derive(Debug, Clone, Copy)]
 pub struct AffineTransform {
@@ -28,9 +34,7 @@ pub struct Animator {
     anim_type: AnimType,
     start_time: std::time::Instant,
     duration: f32,
-    slide_dir: i32, // +1 = next, -1 = prev
-    /// Duration used by the next start_slide (set from the viewer's
-    /// requested slide duration; fast-forward does not shorten it any more).
+    /// Duration used by the next start_slide.
     slide_duration: f32,
 }
 
@@ -40,40 +44,32 @@ impl Animator {
             anim_type: AnimType::None,
             start_time: std::time::Instant::now(),
             duration: 0.0,
-            slide_dir: 0,
             slide_duration: 0.35,
         }
     }
 
-    pub fn start_slide(&mut self, dir: crate::viewer::SlideDir, viewport_w: f32) {
-        // `viewport_w` is retained for symmetry/callers but not needed for
-        // progress; the viewer computes the pixel shift from its own offset.
-        let _ = viewport_w;
+    pub fn start_slide(&mut self, dir: crate::viewer::SlideDir) {
         self.anim_type = AnimType::Slide;
         self.start_time = std::time::Instant::now();
         self.duration = self.slide_duration;
-        self.slide_dir = match dir {
-            crate::viewer::SlideDir::Next => 1,
-            crate::viewer::SlideDir::Previous => -1,
-            crate::viewer::SlideDir::None => 0,
-        };
-    }
-
-    /// Set the duration used by subsequent slide animations.
-    pub fn set_slide_duration(&mut self, secs: f32) {
-        self.slide_duration = secs.clamp(0.08, 0.6);
+        // A direction of `None` is a direct cut, not a slide.
+        if matches!(dir, crate::viewer::SlideDir::None) {
+            self.anim_type = AnimType::None;
+        }
     }
 
     pub fn reset(&mut self) {
         self.anim_type = AnimType::None;
     }
 
-    pub fn is_animating(&self) -> bool {
+    pub fn is_sliding(&self) -> bool {
         self.anim_type == AnimType::Slide && self.progress() < 1.0
     }
 
-    pub fn is_sliding(&self) -> bool {
-        self.anim_type == AnimType::Slide && self.progress() < 1.0
+    /// Alias of [`Self::is_sliding`], kept for the viewer's
+    /// `is_transitioning` aggregate.
+    pub fn is_animating(&self) -> bool {
+        self.is_sliding()
     }
 
     /// Eased slide progress in [0, 1]. Returns 1.0 when not sliding so a
@@ -93,8 +89,7 @@ impl Animator {
     fn eased_progress(&self) -> f32 {
         let t = self.progress();
         // ease-in-out-cubic: 4t³ for t<0.5, 1 − (−2t+2)³/2 otherwise.
-        // Velocity is zero at both ends (soft pick-up, smooth decelerating
-        // landing — the push feel of a gallery swipe).
+        // Zero velocity at both ends (soft pick-up, decelerating landing).
         if t < 0.5 {
             4.0 * t * t * t
         } else {

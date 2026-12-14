@@ -1,6 +1,5 @@
-//! Linear-style decorative painters: soft EdgeShine around selected
-//! elements (gradient edge that fades to transparent) and a faint grain
-//! overlay that breaks up large flat surfaces. All drawn with egui's
+//! Linear-style decorative painters: a soft EdgeShine around selected
+//! elements (gradient edge that fades to transparent). Drawn with egui's
 //! `egui::Painter` — no GPU textures, so cost is negligible.
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
@@ -72,51 +71,6 @@ pub fn paint_edge_shine(painter: &Painter, rect: Rect, accent: Color32, alpha: u
     painter.add(Shape::mesh(mesh));
 }
 
-/// Paint a faint deterministic grain overlay across `rect`. Uses a simple
-/// hash to keep the noise static per-frame (Linear uses a fixed grain).
-pub fn paint_grain(painter: &Painter, rect: Rect, alpha: u8) {
-    if alpha == 0 {
-        return;
-    }
-    let cells_x = ((rect.width() / 3.0) as i32).max(0);
-    let cells_y = ((rect.height() / 3.0) as i32).max(0);
-    if cells_x == 0 || cells_y == 0 {
-        return;
-    }
-    let mut mesh = Mesh::with_texture(egui::TextureId::default());
-    let seed_x = ((rect.left().round() as i64).wrapping_mul(2654435761)) as i32;
-    let seed_y = ((rect.top().round() as i64).wrapping_mul(40503)) as i32;
-    let mut rectangles = 0;
-    for cy in 0..cells_y {
-        for cx in 0..cells_x {
-            // Cheap deterministic pseudo-noise (no RNG cost). Mix in the
-            // rect's position so the pattern stays stable across frames.
-            let h = ((cx ^ seed_x ^ (cy ^ seed_y)) as u32).wrapping_mul(22695477).rotate_left(7);
-            let v = (h ^ 0xa3a3a3a3) >> 16;
-            if (v & 0xff) > 0xc0 {
-                let cell = Rect::from_min_size(
-                    Pos2::new(
-                        rect.left() + cx as f32 * 3.0,
-                        rect.top() + cy as f32 * 3.0,
-                    ),
-                    Vec2::new(2.0, 2.0),
-                );
-                let gray = ((v >> 8) & 0xff) as u8;
-                let c = Color32::from_rgba_unmultiplied(gray, gray, gray, alpha);
-                push_quad_solid(&mut mesh, cell, c);
-                rectangles += 1;
-                if rectangles > 256 {
-                    painter.add(Shape::mesh(std::mem::take(&mut mesh)));
-                    rectangles = 0;
-                }
-            }
-        }
-    }
-    if !mesh.vertices.is_empty() {
-        painter.add(Shape::mesh(mesh));
-    }
-}
-
 fn push_quad(mesh: &mut Mesh, pts: [Pos2; 4], colors: [Color32; 4]) {
     let uvs = [
         Pos2::new(0.0, 0.0),
@@ -133,17 +87,4 @@ fn push_quad(mesh: &mut Mesh, pts: [Pos2; 4], colors: [Color32; 4]) {
     }
     mesh.indices
         .extend_from_slice(&[0u32, 1, 2, 0, 2, 3].map(|i| mesh.vertices.len() as u32 - 4 + i));
-}
-
-fn push_quad_solid(mesh: &mut Mesh, rect: Rect, color: Color32) {
-    push_quad(
-        mesh,
-        [
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-        ],
-        [color; 4],
-    );
 }

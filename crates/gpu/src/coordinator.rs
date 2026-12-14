@@ -218,6 +218,10 @@ pub struct DecodeCoordinator {
     /// already paged past — without it, every stale decode in a burst gets a
     /// full-size GPU upload that is thrown away one frame later.
     wanted: Mutex<Vec<PathBuf>>,
+    /// Message from the most recent failed decode, drained by the app so it
+    /// can surface a toast. Without this the failure only reached the log and
+    /// the viewer silently kept showing the previous image.
+    last_error: Mutex<Option<String>>,
     /// Live count of background decode tasks (prefetch + upgrade), per tier.
     /// Bumped in `spawn_decode`, decremented by an RAII guard inside the
     /// spawned task so a panic or early return can't leak a slot. See
@@ -279,6 +283,7 @@ impl DecodeCoordinator {
             displayed_path: Mutex::new(PathBuf::new()),
             pending_upgrade_path: Mutex::new(None),
             wanted: Mutex::new(Vec::new()),
+            last_error: Mutex::new(None),
             inflight_full: Arc::new(AtomicUsize::new(0)),
             inflight_low: Arc::new(AtomicUsize::new(0)),
         }
@@ -610,6 +615,12 @@ impl DecodeCoordinator {
                 tracing::debug!("Discarding stale decode {} (current={})", resp.id, current);
             } else if !resp.result.is_success {
                 tracing::warn!("Decode failed for {}: {:?}", resp.path.display(), resp.result.error_message);
+                let name = resp
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| resp.path.to_string_lossy().into_owned());
+                *self.last_error.lock() = Some(format!("Could not open {name}"));
             } else if let Some(pixels) = resp.pixels {
                 // Upload to an egui texture on the main thread and hand it to
                 // the viewer, which stores it in `current_gpu` so the egui
@@ -765,6 +776,21 @@ impl DecodeCoordinator {
 
     pub fn current_id(&self) -> DecodeId {
         *self.next_id.lock()
+    }
+
+    /// Path of the image actually on screen.
+    ///
+    /// `NavigationService::current()` is the TARGET; while a decode is in
+    /// flight (or after one failed) the viewer still shows the previous image.
+    /// The status bar reads this so the filename always describes what the
+    /// user is looking at instead of naming a file that failed to load.
+    pub fn displayed_path(&self) -> PathBuf {
+        self.displayed_path.lock().clone()
+    }
+
+    /// Take the pending decode-failure message, if any.
+    pub fn take_error(&self) -> Option<String> {
+        self.last_error.lock().take()
     }
 }
 
