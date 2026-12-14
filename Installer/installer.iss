@@ -1,4 +1,4 @@
-; Aperture Neo Turbo Inno Setup Script
+; Aperture Neo Inno Setup Script
 ; Requires Inno Setup 6.0 or later
 ; Compiled with:
 ;   ISCC /DMyAppVersion=1.0.0 /O"..\publish" /F"Aperture-Neo-Turbo-Setup-v1.0.0" Installer\installer.iss
@@ -11,12 +11,12 @@
 ;
 ; Per-user, no-admin installer:
 ;   - PrivilegesRequired=lowest (never elevates, no UAC)
-;   - Installs to {localappdata}\Programs\ApertureNeoTurbo
+;   - Installs to {localappdata}\Programs\ApertureNeo
 ;   - All registry keys under HKCU
 ;   - Detects an existing installation of the same AppId and silently
 ;     uninstalls it (after user confirmation) before installing the new
 ;     version. User settings/cache are preserved by the app (they live
-;     under %APPDATA%\ApertureNeoTurbo and %LOCALAPPDATA%\ApertureNeoTurbo).
+;     under %APPDATA%\ApertureNeo and %LOCALAPPDATA%\ApertureNeo).
 ;   - Kills any running Aperture-Neo-Turbo.exe before uninstalling.
 ;
 ; v1.0.0 features:
@@ -33,9 +33,9 @@
 ; .NET 10 Desktop Runtime + WebView2), there is nothing to detect or
 ; bootstrap here.
 
-#define MyAppName "Aperture Neo Turbo"
+#define MyAppName "Aperture Neo"
 #define MyAppPublisher "DuJunxi1993"
-#define MyAppExeName "Aperture-Neo-Turbo.exe"
+#define MyAppExeName "Aperture-Neo.exe"
 #define MyAppURL "https://github.com/DuJunxi1993/Aperture-Neo-Turbo"
 
 [Setup]
@@ -82,14 +82,16 @@ Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
 [Messages]
 ; Default (English) WelcomeLabel2. The Chinese override takes effect when
 ; the user picks 简体中文 at the language dialog.
-WelcomeLabel2=This will install [name/ver] on your computer.%n%nAperture Neo Turbo is a fast, lightweight GPU image viewer.%n%nNo runtime dependencies are installed - this app is fully self-contained.%n%nThis installer runs in your user profile (no administrator rights required).
-WelcomeLabel2=即将在您的电脑上安装 [name/ver]。%n%nAperture Neo Turbo 是一款快速、轻量级的 GPU 图片查看器。%n%n本程序自带全部运行时依赖,无需额外安装。%n%n本安装器在您的用户配置目录下运行,无需管理员权限。; Languages: chinesesimp
+WelcomeLabel2=This will install [name/ver] on your computer.%n%nAperture Neo is a fast, lightweight GPU image viewer.%n%nNo runtime dependencies are installed - this app is fully self-contained.%n%nThis installer runs in your user profile (no administrator rights required).
+WelcomeLabel2=即将在您的电脑上安装 [name/ver]。%n%nAperture Neo 是一款快速、轻量级的 GPU 图片查看器。%n%n本程序自带全部运行时依赖,无需额外安装。%n%n本安装器在您的用户配置目录下运行,无需管理员权限。; Languages: chinesesimp
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:Task_DesktopIcon_Description}"; GroupDescription: "{cm:Task_Group_Shortcuts}"
 
 ; v1.0.0: per-user file associations for supported image formats.
-; Registers ApertureNeoTurbo.Image ProgID under HKCU\Software\Classes
+; Registers ApertureNeo.Image ProgID under HKCU\Software\Classes.
+; Same ProgID the legacy C# Aperture Neo used, so an existing association is
+; taken over rather than duplicated.
 ; and points .jpg/.png/... at it. Removed on uninstall. Default checked.
 Name: "assocfiles"; Description: "{cm:Task_AssocFiles_Description}"; GroupDescription: "{cm:Task_Group_Shell}"; Check: AssocFilesShouldBeChecked
 
@@ -102,8 +104,8 @@ Name: "cleandata"; Description: "{cm:Task_CleanData_Description}"; GroupDescript
 ; English entries without a `; Languages:` qualifier are the default;
 ; the `; Languages: chinesesimp` overrides apply for 简体中文.
 
-PreviousVersionPrompt=A previous version of Aperture Neo Turbo was detected on this computer.%n%nIt will be uninstalled automatically before this new version is installed.%n%nYour settings, thumbnails and favorites will be preserved.%n%nContinue?
-PreviousVersionPrompt=检测到您的电脑已安装了旧版 Aperture Neo Turbo。%n%n安装新版之前,系统将自动卸载旧版。%n%n您的设置、缩略图和收藏夹将被保留。%n%n是否继续?; Languages: chinesesimp
+PreviousVersionPrompt=A previous version of Aperture Neo was detected on this computer.%n%nIt will be uninstalled automatically before this new version is installed.%n%nYour settings, thumbnails and favorites will be preserved.%n%nContinue?
+PreviousVersionPrompt=检测到您的电脑已安装了旧版 Aperture Neo。%n%n安装新版之前,系统将自动卸载旧版。%n%n您的设置、缩略图和收藏夹将被保留。%n%n是否继续?; Languages: chinesesimp
 UninstallFailedMsg=Failed to launch the previous version's uninstaller:%n%1%n%nPlease remove it manually (Settings - Apps - Installed apps) and run this installer again.
 UninstallFailedMsg=无法启动旧版的卸载程序:%n%1%n%n请手动卸载旧版(设置 → 应用 → 已安装的应用),然后再次运行本安装程序。; Languages: chinesesimp
 
@@ -112,8 +114,8 @@ Task_DesktopIcon_Description=创建桌面快捷方式(&D); Languages: chinesesim
 Task_Group_Shortcuts=Shortcuts:
 Task_Group_Shortcuts=快捷方式:; Languages: chinesesimp
 
-Task_AssocFiles_Description=Register &Aperture Neo Turbo as the default image viewer
-Task_AssocFiles_Description=将 Aperture Neo Turbo 注册为默认图片查看器(&A); Languages: chinesesimp
+Task_AssocFiles_Description=Register &Aperture Neo as the default image viewer
+Task_AssocFiles_Description=将 Aperture Neo 注册为默认图片查看器(&A); Languages: chinesesimp
 
 Task_CleanData_Description=Clear old &app data (thumbnails, settings, recent files)
 Task_CleanData_Description=清除旧的应用程序数据(&A)(缩略图、设置、最近文件); Languages: chinesesimp
@@ -137,24 +139,24 @@ Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Registry]
 ; v1.0.0: per-user file associations. Registers the ProgID and sets each
-; supported image extension to open with Aperture Neo Turbo. All keys are
+; supported image extension to open with Aperture Neo. All keys are
 ; removed on uninstall (uninsdeletekey for ProgID, uninsdeletevalue for
 ; extension defaults). Tasks: assocfiles so the user can opt out.
-Root: HKCU; Subkey: "Software\Classes\ApertureNeoTurbo.Image"; ValueType: string; ValueName: ""; ValueData: "Aperture Neo Turbo Image"; Flags: uninsdeletekey; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\ApertureNeoTurbo.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\ApertureNeoTurbo.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.jpg"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.jpeg"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.png"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.bmp"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.gif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.tiff"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.tif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.webp"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.heic"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.heif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.avif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
-Root: HKCU; Subkey: "Software\Classes\.ico"; ValueType: string; ValueName: ""; ValueData: "ApertureNeoTurbo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\ApertureNeo.Image"; ValueType: string; ValueName: ""; ValueData: "Aperture Neo Image"; Flags: uninsdeletekey; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\ApertureNeo.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\ApertureNeo.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.jpg"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.jpeg"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.png"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.bmp"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.gif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.tiff"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.tif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.webp"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.heic"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.heif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.avif"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
+Root: HKCU; Subkey: "Software\Classes\.ico"; ValueType: string; ValueName: ""; ValueData: "ApertureNeo.Image"; Flags: uninsdeletevalue; Tasks: assocfiles
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:Run_Launch_Description}"; Flags: nowait postinstall skipifsilent
@@ -176,16 +178,19 @@ var
   ResultCode: Integer;
 begin
   // Current name.
+  // Kill every name this app has shipped under, newest first. The
+  // uninstaller runs BEFORE the new binary is copied in, so any of these may
+  // still be resident and would lock the install directory.
+  Exec('taskkill.exe', '/F /IM Aperture-Neo.exe /T', '', SW_HIDE,
+       ewWaitUntilTerminated, ResultCode);
+  if ResultCode = 0 then
+    Log('Killed running Aperture-Neo.exe processes.');
+  // Pre-merge name.
   Exec('taskkill.exe', '/F /IM Aperture-Neo-Turbo.exe /T', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);
   if ResultCode = 0 then
-    Log('Killed running Aperture-Neo-Turbo.exe processes.')
-  else
-    Log('taskkill.exe returned ' + IntToStr(ResultCode) +
-        ' (process was likely not running).');
-  // Legacy name (pre-rename builds) — the old install may still be running
-  // under the lowercase exe name, and the uninstaller runs before the new
-  // binary is copied in, so it must be killed explicitly.
+    Log('Killed running Aperture-Neo-Turbo.exe processes.');
+  // Pre-rename (lowercase) build.
   Exec('taskkill.exe', '/F /IM aperture-neo-turbo.exe /T', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);
   if ResultCode = 0 then
@@ -268,8 +273,8 @@ begin
 end;
 
 // v1.0.0: delete old per-user app data. Thumbnail cache lives in
-// %LOCALAPPDATA%\ApertureNeoTurbo\thumbs\cache.db; settings + recents in
-// %APPDATA%\ApertureNeoTurbo\. Both are recreated by the app on launch.
+// %LOCALAPPDATA%\ApertureNeo\thumbs\cache.db; settings + recents in
+// %APPDATA%\ApertureNeo\. Both are recreated by the app on launch.
 procedure CleanOldUserData();
 var
   LocalDir: string;
@@ -280,12 +285,12 @@ begin
   LocalDir := GetEnv('LOCALAPPDATA');
   if LocalDir <> '' then
   begin
-    LocalDir := AddBackslash(LocalDir) + 'ApertureNeoTurbo';
+    LocalDir := AddBackslash(LocalDir) + 'ApertureNeo';
     Log('Deleting local app data (thumbnails): ' + LocalDir);
     DelTree(LocalDir, True, True, True);
   end;
 
-  AppDataDir := ExpandConstant('{userappdata}\ApertureNeoTurbo');
+  AppDataDir := ExpandConstant('{userappdata}\ApertureNeo');
   Log('Deleting app data (settings/recents): ' + AppDataDir);
   DelTree(AppDataDir, True, True, True);
 

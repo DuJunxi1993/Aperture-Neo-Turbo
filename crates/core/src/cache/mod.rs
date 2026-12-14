@@ -17,12 +17,11 @@ pub struct ThumbCacheConfig {
 
 impl Default for ThumbCacheConfig {
     fn default() -> Self {
-        let db_path = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("ApertureNeoTurbo")
-            .join("thumbs")
-            .join("cache.db");
-        std::fs::create_dir_all(db_path.parent().unwrap()).ok();
+        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        let db_path = base.join("ApertureNeo").join("thumbs").join("cache.db");
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
         Self {
             max_entries: 2000,
             db_path,

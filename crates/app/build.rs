@@ -2,8 +2,8 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/apertureneo_turbo.ico");
-        res.set("ProductName", "Aperture Neo Turbo");
-        res.set("FileDescription", "Aperture Neo Turbo");
+        res.set("ProductName", "Aperture Neo");
+        res.set("FileDescription", "Aperture Neo");
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("LegalCopyright", "DuJunxi1993");

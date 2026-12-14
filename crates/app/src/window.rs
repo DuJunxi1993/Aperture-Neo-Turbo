@@ -3730,7 +3730,7 @@ let window = event_loop.create_window(
             ui.painter().text(
                 bar_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Aperture Neo Turbo",
+                "Aperture Neo",
                 egui::FontId::proportional(15.0),
                 pal.text_tertiary,
             );

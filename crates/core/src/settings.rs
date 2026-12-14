@@ -1,15 +1,29 @@
 //! Persistent settings (last folder, window position/size)
 //!
-//! Saved to `%APPDATA%\ApertureNeoTurbo\settings.json` as JSON.
+//! Saved to `%APPDATA%\ApertureNeo\settings.json` as JSON.
 //! Cheap to load on startup; saved on close.
+//!
+//! That path used to belong to the C# Aperture Neo (this project merged with
+//! it). Its JSON has different keys, so a naive parse would "succeed" with every
+//! field defaulted and the next save would overwrite the legacy file with an
+//! empty config. `schema` is the discriminator: anything without our marker is
+//! treated as foreign, moved aside, and never written over.
 
 use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use anyhow::Result;
 
+/// Marker written into every file this app owns. A file at the settings path
+/// without it belongs to the legacy C# app (or is corrupt) and is preserved
+/// under a backup name instead of being read or overwritten.
+pub const SETTINGS_SCHEMA: &str = "aperture-neo-rust/1";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SettingsData {
+    /// Ownership marker — see [`SETTINGS_SCHEMA`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     /// Last opened folder
     pub last_folder: Option<PathBuf>,
     /// Window position (x, y)
@@ -68,14 +82,7 @@ impl SettingsStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
-        let data = if path.exists() {
-            std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        } else {
-            SettingsData::default()
-        };
+        let data = load_or_migrate(&path);
         Ok(Self { path, data: Mutex::new(data) })
     }
 
@@ -229,7 +236,8 @@ impl SettingsStore {
     }
 
     pub fn save(&self) -> Result<()> {
-        let data = self.data.lock().clone();
+        let mut data = self.data.lock().clone();
+        data.schema = Some(SETTINGS_SCHEMA.to_string());
         let json = serde_json::to_string_pretty(&data)?;
         // Write-then-rename: `std::fs::write` truncates in place, so a crash
         // or a kill mid-write left a half-written settings.json, and the next
@@ -245,13 +253,57 @@ impl SettingsStore {
     }
 }
 
-fn settings_path() -> PathBuf {
-    let base = std::env::var("APPDATA")
+/// Load the settings for `path`, migrating from the pre-rename location when
+/// this is the first run under the new name.
+///
+/// A file at `path` without our [`SETTINGS_SCHEMA`] marker is not ours (the
+/// C# Aperture Neo used the same location with different keys). It is ignored
+/// rather than parsed — parsing would "succeed" with every field defaulted and
+/// hide the mismatch — and the next save replaces it.
+fn load_or_migrate(path: &Path) -> SettingsData {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(d) = serde_json::from_str::<SettingsData>(&text) {
+            if d.schema.as_deref() == Some(SETTINGS_SCHEMA) {
+                return d;
+            }
+            tracing::info!(
+                "settings at {} are not ours (no schema marker); starting fresh",
+                path.display()
+            );
+        }
+    }
+
+    // First run under the new name: adopt the pre-rename settings if present.
+    // Read-only: the old file is left alone so a rollback still works.
+    let legacy = legacy_turbo_settings_path();
+    if let Ok(text) = std::fs::read_to_string(&legacy) {
+        if let Ok(mut d) = serde_json::from_str::<SettingsData>(&text) {
+            tracing::info!("migrating settings from {}", legacy.display());
+            d.schema = Some(SETTINGS_SCHEMA.to_string());
+            return d;
+        }
+    }
+    SettingsData {
+        schema: Some(SETTINGS_SCHEMA.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Where the pre-rename build ("Aperture Neo Turbo") kept its settings.
+fn legacy_turbo_settings_path() -> PathBuf {
+    appdata_base().join("ApertureNeoTurbo").join("settings.json")
+}
+
+fn appdata_base() -> PathBuf {
+    std::env::var("APPDATA")
         .ok()
         .map(PathBuf::from)
         .or_else(dirs::data_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("ApertureNeoTurbo").join("settings.json")
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn settings_path() -> PathBuf {
+    appdata_base().join("ApertureNeo").join("settings.json")
 }
 
 impl Drop for SettingsStore {

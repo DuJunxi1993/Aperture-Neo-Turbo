@@ -32,7 +32,7 @@ fn main() -> Result<()> {
         )
         .init();
 
-    info!("Aperture Neo Turbo v{}", env!("CARGO_PKG_VERSION"));
+    info!("Aperture Neo v{}", env!("CARGO_PKG_VERSION"));
 
     // Build a tokio runtime for the lifetime of the app.
     // Used by the decode coordinator to spawn async WIC decode tasks.
