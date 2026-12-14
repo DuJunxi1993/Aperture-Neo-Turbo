@@ -1,0 +1,623 @@
+﻿[
+    {
+        "Key":  "LinearButton",
+        "Category":  "HIGH_CONFIDENCE_UNUSED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  9,
+        "PatternsHit":  "",
+        "TotalHits":  0,
+        "PatternDetails":  ""
+    },
+    {
+        "Key":  "LinearTreeName",
+        "Category":  "HIGH_CONFIDENCE_UNUSED",
+        "DefinedIn":  "Styles\\TreeView.xaml",
+        "DefinedAtLine":  97,
+        "PatternsHit":  "",
+        "TotalHits":  0,
+        "PatternDetails":  ""
+    },
+    {
+        "Key":  "BorderSolid",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  52,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "BorderStandard",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  51,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  15,
+        "PatternDetails":  "P1_StaticResource=15"
+    },
+    {
+        "Key":  "BorderSubtle",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  50,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  6,
+        "PatternDetails":  "P1_StaticResource=6"
+    },
+    {
+        "Key":  "BrandPrimary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  47,
+        "PatternsHit":  "P1_StaticResource,P4_FindResource",
+        "TotalHits":  5,
+        "PatternDetails":  "P1_StaticResource=4;P4_FindResource=1"
+    },
+    {
+        "Key":  "BtnBgGhost",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  58,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "BtnBgHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  59,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  4,
+        "PatternDetails":  "P1_StaticResource=4"
+    },
+    {
+        "Key":  "BtnBgPress",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  60,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "CardBgHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  88,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "CardBgSelected",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  89,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "CardBorderHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  90,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "CloseBgHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  66,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "CloseBgPress",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  67,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "DestructiveBgHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  71,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "DestructiveFg",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  70,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "FocusRing",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  74,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "FontMono",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  11,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  6,
+        "PatternDetails":  "P1_StaticResource=6"
+    },
+    {
+        "Key":  "FontPrimary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  10,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  16,
+        "PatternDetails":  "P1_StaticResource=16"
+    },
+    {
+        "Key":  "RadiusCard",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  16,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  4,
+        "PatternDetails":  "P1_StaticResource=4"
+    },
+    {
+        "Key":  "RadiusComfy",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  15,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "RadiusPanel",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  17,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  6,
+        "PatternDetails":  "P1_StaticResource=6"
+    },
+    {
+        "Key":  "RadiusStd",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  14,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "ScrollBarThumb",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  93,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "SelectionBar",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  38,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "SelectionBg",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  36,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "SelectionFg",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  37,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "ShadowDialog",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  81,
+        "PatternsHit":  "P3_ResourceKey",
+        "TotalHits":  4,
+        "PatternDetails":  "P3_ResourceKey=4"
+    },
+    {
+        "Key":  "StatusRed",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  63,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "SurfaceBlack",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  29,
+        "PatternsHit":  "P4_FindResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P4_FindResource=1"
+    },
+    {
+        "Key":  "SurfaceCanvas",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  24,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  5,
+        "PatternDetails":  "P1_StaticResource=5"
+    },
+    {
+        "Key":  "SurfaceCardHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  27,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  4,
+        "PatternDetails":  "P1_StaticResource=4"
+    },
+    {
+        "Key":  "SurfaceElevated",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  26,
+        "PatternsHit":  "P1_StaticResource,P4_FindResource",
+        "TotalHits":  11,
+        "PatternDetails":  "P1_StaticResource=10;P4_FindResource=1"
+    },
+    {
+        "Key":  "SurfaceFloating",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  28,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "SurfaceHover",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  30,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "SurfacePanel",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  25,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "TextPrimary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  41,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  17,
+        "PatternDetails":  "P1_StaticResource=17"
+    },
+    {
+        "Key":  "TextQuat",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  44,
+        "PatternsHit":  "P1_StaticResource,P4_FindResource",
+        "TotalHits":  7,
+        "PatternDetails":  "P1_StaticResource=6;P4_FindResource=1"
+    },
+    {
+        "Key":  "TextSecondary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  42,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  12,
+        "PatternDetails":  "P1_StaticResource=12"
+    },
+    {
+        "Key":  "TextTertiary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "DesignTokens.xaml",
+        "DefinedAtLine":  43,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  12,
+        "PatternDetails":  "P1_StaticResource=12"
+    },
+    {
+        "Key":  "LinearCloseButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  147,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearEdgeButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  247,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearFloatingButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  178,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  4,
+        "PatternDetails":  "P1_StaticResource=4"
+    },
+    {
+        "Key":  "LinearFloatingChip",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  292,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearFloatingPrimary",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  216,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearPrimaryButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  59,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearWindowButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Buttons.xaml",
+        "DefinedAtLine":  105,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  7,
+        "PatternDetails":  "P1_StaticResource=7"
+    },
+    {
+        "Key":  "LinearContextMenu",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\ContextMenu.xaml",
+        "DefinedAtLine":  182,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearMenuItem",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\ContextMenu.xaml",
+        "DefinedAtLine":  17,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearSeparator",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\ContextMenu.xaml",
+        "DefinedAtLine":  163,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "StringNotEmptyConverter",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\ContextMenu.xaml",
+        "DefinedAtLine":  8,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearPopoverDivider",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  68,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearPopoverEyebrow",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  13,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  5,
+        "PatternDetails":  "P1_StaticResource=5"
+    },
+    {
+        "Key":  "LinearPopoverKey",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  47,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "LinearPopoverMono",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  37,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearPopoverRight",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  57,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "LinearPopoverValue",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Popover.xaml",
+        "DefinedAtLine":  24,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearDot",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Tag.xaml",
+        "DefinedAtLine":  19,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearTagLabel",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Tag.xaml",
+        "DefinedAtLine":  7,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "BoolToVis",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  8,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearScrollBarPageButton",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  36,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  4,
+        "PatternDetails":  "P1_StaticResource=4"
+    },
+    {
+        "Key":  "LinearScrollBarThumb",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  24,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  2,
+        "PatternDetails":  "P1_StaticResource=2"
+    },
+    {
+        "Key":  "LinearScrollViewer",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  104,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  3,
+        "PatternDetails":  "P1_StaticResource=3"
+    },
+    {
+        "Key":  "LinearThumbnailTemplate",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  160,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearVerticalScrollBar",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  49,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "ThumbnailHoverBg",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  19,
+        "PatternsHit":  "P6_AppCurrentResources,P9_ResourcesIndexer",
+        "TotalHits":  2,
+        "PatternDetails":  "P6_AppCurrentResources=1;P9_ResourcesIndexer=1"
+    },
+    {
+        "Key":  "ThumbnailSelectedBg",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\Thumbnail.xaml",
+        "DefinedAtLine":  18,
+        "PatternsHit":  "P6_AppCurrentResources,P9_ResourcesIndexer",
+        "TotalHits":  2,
+        "PatternDetails":  "P6_AppCurrentResources=1;P9_ResourcesIndexer=1"
+    },
+    {
+        "Key":  "LinearFolderItemContainer",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\TreeView.xaml",
+        "DefinedAtLine":  10,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    },
+    {
+        "Key":  "LinearTreeIcon",
+        "Category":  "POSSIBLY_USED",
+        "DefinedIn":  "Styles\\TreeView.xaml",
+        "DefinedAtLine":  86,
+        "PatternsHit":  "P1_StaticResource",
+        "TotalHits":  1,
+        "PatternDetails":  "P1_StaticResource=1"
+    }
+]

@@ -1,0 +1,87 @@
+﻿Scan @ 2026-06-14 23:41:23
+Root: D:\Development\ApertureNeo
+Files: 12 XAML, 26 C#
+Defined keys: 69
+
+=== SUMMARY ===
+  HIGH_CONFIDENCE_UNUSED       2
+  POSSIBLY_USED                67
+  MISSED_PATTERN_RISK          0
+
+=== HIGH_CONFIDENCE_UNUSED (safe to delete) ===
+
+  [Styles\Buttons.xaml:9]  LinearButton
+  [Styles\TreeView.xaml:97]  LinearTreeName
+
+=== POSSIBLY_USED (manual review required) ===
+
+  [DesignTokens.xaml:52]  BorderSolid  hits=3  (P1_StaticResource=3)
+  [DesignTokens.xaml:51]  BorderStandard  hits=15  (P1_StaticResource=15)
+  [DesignTokens.xaml:50]  BorderSubtle  hits=6  (P1_StaticResource=6)
+  [DesignTokens.xaml:47]  BrandPrimary  hits=5  (P1_StaticResource=4;P4_FindResource=1)
+  [DesignTokens.xaml:58]  BtnBgGhost  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:59]  BtnBgHover  hits=4  (P1_StaticResource=4)
+  [DesignTokens.xaml:60]  BtnBgPress  hits=2  (P1_StaticResource=2)
+  [DesignTokens.xaml:88]  CardBgHover  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:89]  CardBgSelected  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:90]  CardBorderHover  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:66]  CloseBgHover  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:67]  CloseBgPress  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:71]  DestructiveBgHover  hits=3  (P1_StaticResource=3)
+  [DesignTokens.xaml:70]  DestructiveFg  hits=3  (P1_StaticResource=3)
+  [DesignTokens.xaml:74]  FocusRing  hits=2  (P1_StaticResource=2)
+  [DesignTokens.xaml:11]  FontMono  hits=6  (P1_StaticResource=6)
+  [DesignTokens.xaml:10]  FontPrimary  hits=16  (P1_StaticResource=16)
+  [DesignTokens.xaml:16]  RadiusCard  hits=4  (P1_StaticResource=4)
+  [DesignTokens.xaml:15]  RadiusComfy  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:17]  RadiusPanel  hits=6  (P1_StaticResource=6)
+  [DesignTokens.xaml:14]  RadiusStd  hits=2  (P1_StaticResource=2)
+  [DesignTokens.xaml:93]  ScrollBarThumb  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:38]  SelectionBar  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:36]  SelectionBg  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:37]  SelectionFg  hits=2  (P1_StaticResource=2)
+  [DesignTokens.xaml:81]  ShadowDialog  hits=4  (P3_ResourceKey=4)
+  [DesignTokens.xaml:63]  StatusRed  hits=1  (P1_StaticResource=1)
+  [DesignTokens.xaml:29]  SurfaceBlack  hits=1  (P4_FindResource=1)
+  [DesignTokens.xaml:24]  SurfaceCanvas  hits=5  (P1_StaticResource=5)
+  [DesignTokens.xaml:27]  SurfaceCardHover  hits=4  (P1_StaticResource=4)
+  [DesignTokens.xaml:26]  SurfaceElevated  hits=11  (P1_StaticResource=10;P4_FindResource=1)
+  [DesignTokens.xaml:28]  SurfaceFloating  hits=3  (P1_StaticResource=3)
+  [DesignTokens.xaml:30]  SurfaceHover  hits=3  (P1_StaticResource=3)
+  [DesignTokens.xaml:25]  SurfacePanel  hits=2  (P1_StaticResource=2)
+  [DesignTokens.xaml:41]  TextPrimary  hits=17  (P1_StaticResource=17)
+  [DesignTokens.xaml:44]  TextQuat  hits=7  (P1_StaticResource=6;P4_FindResource=1)
+  [DesignTokens.xaml:42]  TextSecondary  hits=12  (P1_StaticResource=12)
+  [DesignTokens.xaml:43]  TextTertiary  hits=12  (P1_StaticResource=12)
+  [Styles\Buttons.xaml:147]  LinearCloseButton  hits=1  (P1_StaticResource=1)
+  [Styles\Buttons.xaml:247]  LinearEdgeButton  hits=2  (P1_StaticResource=2)
+  [Styles\Buttons.xaml:178]  LinearFloatingButton  hits=4  (P1_StaticResource=4)
+  [Styles\Buttons.xaml:292]  LinearFloatingChip  hits=2  (P1_StaticResource=2)
+  [Styles\Buttons.xaml:216]  LinearFloatingPrimary  hits=2  (P1_StaticResource=2)
+  [Styles\Buttons.xaml:59]  LinearPrimaryButton  hits=2  (P1_StaticResource=2)
+  [Styles\Buttons.xaml:105]  LinearWindowButton  hits=7  (P1_StaticResource=7)
+  [Styles\ContextMenu.xaml:182]  LinearContextMenu  hits=1  (P1_StaticResource=1)
+  [Styles\ContextMenu.xaml:17]  LinearMenuItem  hits=1  (P1_StaticResource=1)
+  [Styles\ContextMenu.xaml:163]  LinearSeparator  hits=1  (P1_StaticResource=1)
+  [Styles\ContextMenu.xaml:8]  StringNotEmptyConverter  hits=1  (P1_StaticResource=1)
+  [Styles\Popover.xaml:68]  LinearPopoverDivider  hits=2  (P1_StaticResource=2)
+  [Styles\Popover.xaml:13]  LinearPopoverEyebrow  hits=5  (P1_StaticResource=5)
+  [Styles\Popover.xaml:47]  LinearPopoverKey  hits=3  (P1_StaticResource=3)
+  [Styles\Popover.xaml:37]  LinearPopoverMono  hits=2  (P1_StaticResource=2)
+  [Styles\Popover.xaml:57]  LinearPopoverRight  hits=3  (P1_StaticResource=3)
+  [Styles\Popover.xaml:24]  LinearPopoverValue  hits=2  (P1_StaticResource=2)
+  [Styles\Tag.xaml:19]  LinearDot  hits=1  (P1_StaticResource=1)
+  [Styles\Tag.xaml:7]  LinearTagLabel  hits=1  (P1_StaticResource=1)
+  [Styles\Thumbnail.xaml:8]  BoolToVis  hits=1  (P1_StaticResource=1)
+  [Styles\Thumbnail.xaml:36]  LinearScrollBarPageButton  hits=4  (P1_StaticResource=4)
+  [Styles\Thumbnail.xaml:24]  LinearScrollBarThumb  hits=2  (P1_StaticResource=2)
+  [Styles\Thumbnail.xaml:104]  LinearScrollViewer  hits=3  (P1_StaticResource=3)
+  [Styles\Thumbnail.xaml:160]  LinearThumbnailTemplate  hits=1  (P1_StaticResource=1)
+  [Styles\Thumbnail.xaml:49]  LinearVerticalScrollBar  hits=1  (P1_StaticResource=1)
+  [Styles\Thumbnail.xaml:19]  ThumbnailHoverBg  hits=2  (P6_AppCurrentResources=1;P9_ResourcesIndexer=1)
+  [Styles\Thumbnail.xaml:18]  ThumbnailSelectedBg  hits=2  (P6_AppCurrentResources=1;P9_ResourcesIndexer=1)
+  [Styles\TreeView.xaml:10]  LinearFolderItemContainer  hits=1  (P1_StaticResource=1)
+  [Styles\TreeView.xaml:86]  LinearTreeIcon  hits=1  (P1_StaticResource=1)
+
+=== MISSED_PATTERN_RISK (special chars in name, DO NOT delete without manual check) ===
+
