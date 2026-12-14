@@ -1,4 +1,4 @@
-# Aperture Neo Turbo
+# Aperture Neo
 
 ## Build
 
@@ -8,14 +8,14 @@ cargo run --release -- "C:\path\to\image.jpg"   # open a file/folder at startup
 ```
 
 - Workspace root: `D:\Development\Aperture-Neo-Turbo` (run `cargo` from here)
-- Output: `target/release/Aperture-Neo-Turbo.exe` (~10 MB, statically linked)
+- Output: `target/release/Aperture-Neo.exe` (~10 MB, statically linked)
 - Windows-only (`net10.0-windows` equivalent: winit 0.30 + wgpu/DX12 + Direct2D + WIC)
 - The exe embeds an icon + version resource via `crates/app/build.rs` (winresource) reading `assets/apertureneo_turbo.ico`; version comes from `crates/app/Cargo.toml` `[package] version`.
 - Release profile: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, `strip="symbols"`. Console (release) is suppressed via `windows_subsystem = "windows"` in `main.rs`.
 
 ## Dependencies
 
-Runtime dependencies: **none to install.** The exe is statically linked (Rust stdlib, bundled SQLite). GPU backend is **DX12** (`crates/app/src/window.rs` Backends::DX12) — uses only OS-built-in D3D12/DXGI/WIC DLLs. Contrast: the C# `ApertureNeo` is framework-dependent and needs .NET 10 Desktop Runtime + WebView2; Turbo does not.
+Runtime dependencies: **none to install.** The exe is statically linked (Rust stdlib, bundled SQLite). GPU backend is **DX12** (`crates/app/src/window.rs` Backends::DX12) — uses only OS-built-in D3D12/DXGI/WIC DLLs. Contrast: the C# `Aperture Neo` under `legacy/` is framework-dependent and needs .NET 10 Desktop Runtime + WebView2; this one does not.
 
 ## Architecture
 
@@ -44,7 +44,13 @@ Main window = winit + wgpu + egui, all on a **single egui pass**. The viewer ima
 
 ## Data Location
 
-- Thumbnail cache: `%LOCALAPPDATA%` (SQLite, bundled). Recents/favorites persisted via settings.
+- Thumbnail cache: `%LOCALAPPDATA%\ApertureNeo\thumbs\cache.db` (SQLite, bundled).
+- Settings/recents/favorites: `%APPDATA%\ApertureNeo\settings.json`. Every file
+  this app writes carries a `schema: "aperture-neo-rust/1"` marker; a settings
+  file without it is foreign (the C# Aperture Neo used the same directory) and is
+  ignored and replaced rather than parsed.
+- `legacy/` holds the archived C#/WPF implementation and its history. It is **not**
+  part of the build and must not be packaged by the installer.
 
 ## No Test Suite
 
@@ -52,4 +58,4 @@ No test project present. Do not attempt to run tests.
 
 ## Packaging
 
-Inno Setup installer lives in `Installer/installer.iss` — per-user install (`{localappdata}\Programs\ApertureNeoTurbo`), `PrivilegesRequired=lowest`, bilingual (English + 简体中文), registers the exe as the default image viewer via HKCU file associations. No runtime dependencies to detect/install (unlike the C# version). Script is shared/interop with the C# `ApertureNeo` project for the file-association logic.
+Inno Setup installer lives in `Installer/installer.iss` — per-user install (`{localappdata}\Programs\ApertureNeo`), `PrivilegesRequired=lowest`, bilingual (English + 简体中文), registers the exe as the default image viewer via HKCU file associations. No runtime dependencies to detect/install (unlike the C# version). Script is shared/interop with the C# `ApertureNeo` project for the file-association logic.

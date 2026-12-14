@@ -1,11 +1,14 @@
-# Aperture Neo Turbo
+# Aperture Neo
 
 **High-performance GPU-native image viewer for Windows.**
 或许是性能最好的Windows图片查看器之一，没有为了兼容性牺牲渲染和响应速度。
 
-Rust rewrite of [Aperture Neo](https://github.com/DuJunxi1993/Aperture-Neo) focused on maximum decode + render throughput. All GPU paths (decode → upload → composite → animate) stay on the GPU; CPU only handles transform parameters and I/O.
+Rust rewrite of the C# Aperture Neo focused on maximum decode + render throughput. The original implementation is preserved under `legacy/`; it is not built or shipped. All GPU paths (decode → upload → composite → animate) stay on the GPU; CPU only handles transform parameters and I/O.
 
-> v1.1.3 — independent project (code and repo), ships its own Inno Setup installer. No runtime dependencies to install (statically linked exe).
+> v5.0.0 — the Rust successor to the C# **Aperture Neo**, which ended at v4.0.7
+> and whose source now lives under [`legacy/`](legacy/) in this repository.
+> Ships its own Inno Setup installer; no runtime dependencies to install
+> (statically linked exe).
 
 ## Goals
 
@@ -60,7 +63,7 @@ cargo build
 cargo build --release
 ```
 
-Output: `target/release/Aperture-Neo-Turbo.exe`
+Output: `target/release/Aperture-Neo.exe`
 
 ## Run
 

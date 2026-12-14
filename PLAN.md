@@ -1,4 +1,4 @@
-# Aperture Neo Turbo — Implementation Plan
+# Aperture Neo — Implementation Plan
 
 ## Phase 1: Skeleton ✅ DONE
 
@@ -24,7 +24,7 @@ Implemented:
 - Keyboard handler for Arrow/PgUp/Dn/Home/End/F keys
 - Mouse wheel forwarding to `Direct2DViewer::on_wheel`
 - Double-click detection for fit/actual toggle
-- Settings persistence (last window size) to `%APPDATA%\ApertureNeoTurbo\settings.json`
+- Settings persistence (last window size) to `%APPDATA%\ApertureNeo\settings.json`
 
 ## Phase 4: egui Rendering + Thumbnail Pipeline ⏳ NEXT
 
@@ -46,7 +46,7 @@ The current `render_frame` does only a wgpu clear — egui paint_jobs path was s
 
 Inno Setup script in `installer/installer.iss`:
 - Per-user install (no admin required)
-- Detect existing ApertureNeoTurbo installation
+- Detect existing Aperture Neo (Turbo) installation
 - Offer upgrade with data preservation
 
 ---
